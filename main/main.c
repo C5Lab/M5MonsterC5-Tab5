@@ -119,7 +119,7 @@ extern void pthread_internal_local_storage_destructor_callback(TaskHandle_t hand
 #endif
 
 
-#define JANOS_TAB_VERSION "1.5.6"
+#define JANOS_TAB_VERSION "1.5.7"
 #define JANOS_VERSION_REQUIRED "1.7.7"
 #define USB_CH34X_BULK_MPS 32
 
