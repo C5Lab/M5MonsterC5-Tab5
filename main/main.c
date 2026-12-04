@@ -97,6 +97,7 @@
 #include "ota_rf.h"
 #include "sta_mac_setup_model.h"
 #include "sta_mac_setup_response.h"
+#include "pixie_dust_session.h"
 #include <stdatomic.h>
 #include "freertos/queue.h"
 
@@ -118,8 +119,8 @@ extern void pthread_internal_local_storage_destructor_callback(TaskHandle_t hand
 #endif
 
 
-#define JANOS_TAB_VERSION "1.5.6"
-#define JANOS_VERSION_REQUIRED "1.7.6"
+#define JANOS_TAB_VERSION "1.5.7"
+#define JANOS_VERSION_REQUIRED "1.7.7"
 #define USB_CH34X_BULK_MPS 32
 
 _Static_assert(CONFIG_IN_TRANSFER_BUFFER_SIZE == USB_CH34X_BULK_MPS,
@@ -128,6 +129,7 @@ _Static_assert(CONFIG_IN_TRANSFER_BUFFER_SIZE == USB_CH34X_BULK_MPS,
 #include "lwip/netdb.h"
 #include <dirent.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
 #include <sys/time.h>
@@ -317,7 +319,1841 @@ typedef struct {
     char ap_name[33];
     char bssid[18];
     int rssi;
+    uint32_t occurrences;
+    int64_t first_seen_epoch_s;
+    int64_t last_seen_epoch_s;
+    uint64_t first_seen_uptime_s;
+    uint64_t last_seen_uptime_s;
+    bool is_csa;
+    bool is_deauth_v2;
+    int target_channel;
+    char claimed_tx[18];
+    char frame_da[18];
+    int reason_code;
+    bool reason_known;
+    char csa_via[7];
+    int csa_count;
+    int csa_mode;
+    int csa_class;  // -1 when no operating class was announced
 } deauth_entry_t;
+
+static inline bool detector_history_mac_equal(const char a[18], const char b[18])
+{
+    for (int i = 0; i < 18; ++i) {
+        char left = a[i], right = b[i];
+        if (left >= 'a' && left <= 'f') left -= 'a' - 'A';
+        if (right >= 'a' && right <= 'f') right -= 'a' - 'A';
+        if (left != right) return false;
+        if (left == '\0') return true;
+    }
+    return true;
+}
+
+static inline bool detector_history_same_key(const deauth_entry_t *a,
+                                             const deauth_entry_t *b)
+{
+    if (a->is_csa != b->is_csa || !detector_history_mac_equal(a->bssid, b->bssid))
+        return false;
+    if (!a->is_csa) {
+        if (a->is_deauth_v2 != b->is_deauth_v2) return false;
+        return !a->is_deauth_v2 ||
+               (detector_history_mac_equal(a->claimed_tx, b->claimed_tx) &&
+                detector_history_mac_equal(a->frame_da, b->frame_da) &&
+                a->reason_known == b->reason_known &&
+                (!a->reason_known || a->reason_code == b->reason_code));
+    }
+    return a->channel == b->channel && a->target_channel == b->target_channel &&
+           detector_history_mac_equal(a->claimed_tx, b->claimed_tx) &&
+           strcmp(a->csa_via, b->csa_via) == 0 &&
+           a->csa_mode == b->csa_mode && a->csa_class == b->csa_class;
+}
+
+// Keep the most recently observed BSSID/event groups at the front. COUNT in a
+// CSA announcement is JanOS data, not the number of observations in this list.
+static inline bool detector_history_add(deauth_entry_t *entries, int *count,
+                                        int capacity, const deauth_entry_t *incoming,
+                                        int64_t epoch_s, uint64_t uptime_s)
+{
+    if (!entries || !count || !incoming || !incoming->bssid[0] ||
+        capacity <= 0 || *count < 0 || *count > capacity) return false;
+    int match = -1;
+    for (int i = 0; i < *count; ++i) {
+        if (detector_history_same_key(&entries[i], incoming)) {
+            match = i;
+            break;
+        }
+    }
+    deauth_entry_t updated = *incoming;
+    if (match >= 0) {
+        const deauth_entry_t *old = &entries[match];
+        updated.occurrences = old->occurrences == UINT32_MAX
+                                  ? UINT32_MAX : old->occurrences + 1;
+        updated.first_seen_epoch_s = old->first_seen_epoch_s;
+        updated.first_seen_uptime_s = old->first_seen_uptime_s;
+        updated.last_seen_epoch_s = epoch_s;
+        updated.last_seen_uptime_s = uptime_s;
+        if (match > 0) memmove(&entries[1], &entries[0], (size_t)match * sizeof(*entries));
+    } else {
+        updated.occurrences = 1;
+        updated.first_seen_epoch_s = epoch_s;
+        updated.last_seen_epoch_s = epoch_s;
+        updated.first_seen_uptime_s = uptime_s;
+        updated.last_seen_uptime_s = uptime_s;
+        int shifted = *count < capacity ? *count : capacity - 1;
+        if (shifted > 0) memmove(&entries[1], &entries[0], (size_t)shifted * sizeof(*entries));
+        if (*count < capacity) ++*count;
+    }
+    entries[0] = updated;
+    return true;
+}
+
+static inline bool detector_history_local_time(int64_t epoch_s, char out[32])
+{
+    out[0] = '\0';
+    if (epoch_s <= 0) return false;
+    time_t seconds = (time_t)epoch_s;
+    struct tm local;
+    if (!localtime_r(&seconds, &local)) return false;
+    return strftime(out, 32, "%Y-%m-%d %H:%M:%S", &local) != 0;
+}
+
+static inline bool detector_history_csv_ssid(FILE *file, const char *ssid)
+{
+    if (fputc('"', file) == EOF) return false;
+    // A wireless name is untrusted; prefix spreadsheet formula leaders.
+    if (ssid[0] == '=' || ssid[0] == '+' || ssid[0] == '-' || ssid[0] == '@') {
+        if (fputc('\'', file) == EOF) return false;
+    }
+    for (const char *p = ssid; *p; ++p) {
+        if (*p == '"' && fputc('"', file) == EOF) return false;
+        if (fputc(*p == '\r' || *p == '\n' ? ' ' : *p, file) == EOF) return false;
+    }
+    return fputc('"', file) != EOF;
+}
+
+static inline bool detector_history_write_csv(FILE *file, const deauth_entry_t *entries,
+                                              int count)
+{
+    if (!file || !entries || count < 0) return false;
+    if (fprintf(file, "type,ssid,bssid,rx_channel,to_channel,claimed_tx,"
+                      "rssi_dbm,via,janos_csa_count,mode,operating_class,"
+                      "observations,first_seen_local,last_seen_local,"
+                      "first_seen_uptime_s,last_seen_uptime_s,frame_da,reason_code,reason_status\n") < 0) return false;
+    for (int i = 0; i < count; ++i) {
+        const deauth_entry_t *entry = &entries[i];
+        char first[32], last[32];
+        detector_history_local_time(entry->first_seen_epoch_s, first);
+        detector_history_local_time(entry->last_seen_epoch_s, last);
+        if (fprintf(file, "%s,", entry->is_csa ? "CSA" : "DEAUTH") < 0 ||
+            !detector_history_csv_ssid(file, entry->ap_name) ||
+            fprintf(file, ",%s,%d,", entry->bssid, entry->channel) < 0) return false;
+        if (entry->is_csa && fprintf(file, "%d", entry->target_channel) < 0) return false;
+        if (fprintf(file, ",%s,%d,",
+                    entry->is_csa || entry->is_deauth_v2 ? entry->claimed_tx : "",
+                    entry->rssi) < 0)
+            return false;
+        if (entry->is_csa) {
+            if (fprintf(file, "%s,%d,%d,", entry->csa_via, entry->csa_count,
+                        entry->csa_mode) < 0) return false;
+            if (entry->csa_class >= 0 && fprintf(file, "%d", entry->csa_class) < 0)
+                return false;
+        } else if (fputs(",,,", file) == EOF) return false;
+        if (fprintf(file, ",%u,%s,%s,%llu,%llu,%s,", (unsigned)entry->occurrences,
+                    first, last, (unsigned long long)entry->first_seen_uptime_s,
+                    (unsigned long long)entry->last_seen_uptime_s,
+                    entry->is_deauth_v2 ? entry->frame_da : "") < 0) return false;
+        if (entry->is_deauth_v2 && entry->reason_known &&
+            fprintf(file, "%d", entry->reason_code) < 0) return false;
+        if (fputc(',', file) == EOF) return false;
+        if (entry->is_deauth_v2 &&
+            fputs(entry->reason_known ? "known" : "unknown_encrypted", file) == EOF)
+            return false;
+        if (fputc('\n', file) == EOF) return false;
+    }
+    return !ferror(file);
+}
+
+// Detector watch model begin
+#define DETECTOR_WATCH_MAX 64
+typedef enum {
+    DETECTOR_WATCH_STOPPED,
+    DETECTOR_WATCH_SCANNING,
+    DETECTOR_WATCH_READY,
+    DETECTOR_WATCH_STARTING,
+    DETECTOR_WATCH_RUNNING,
+    DETECTOR_WATCH_STOPPING,
+    DETECTOR_WATCH_ERROR
+} detector_watch_phase_t;
+typedef enum {
+    DETECTOR_TRACE_OFF,
+    DETECTOR_TRACE_WAITING_ARM,
+    DETECTOR_TRACE_ARMED,
+    DETECTOR_TRACE_CONFIRMING,
+    DETECTOR_TRACE_LOCKED,
+    DETECTOR_TRACE_RELEASED,
+    DETECTOR_TRACE_RETRY_READY,
+    DETECTOR_TRACE_UNSUPPORTED,
+    DETECTOR_TRACE_LEGACY_DROPPED
+} detector_trace_state_t;
+typedef enum {
+    DETECTOR_DEFENCE_OFF,
+    DETECTOR_DEFENCE_WAITING_ARM,
+    DETECTOR_DEFENCE_ARMED,
+    DETECTOR_DEFENCE_TRIGGERED,
+    DETECTOR_DEFENCE_PROVISIONAL,
+    DETECTOR_DEFENCE_TX_OK,
+    DETECTOR_DEFENCE_TX_ERROR,
+    DETECTOR_DEFENCE_RELEASED,
+    DETECTOR_DEFENCE_UNSUPPORTED
+} detector_defence_state_t;
+typedef enum {
+    DETECTOR_DEFENCE_DECISION_NONE,
+    DETECTOR_DEFENCE_DECISION_DECOY_4WAY,
+    DETECTOR_DEFENCE_DECISION_DECOY_PMKID,
+    DETECTOR_DEFENCE_DECISION_OBSERVE
+} detector_defence_decision_t;
+typedef struct {
+    int index;                         // JanOS 1-based index, never a UI row number
+    char ssid[33];
+    char bssid[18];
+    int channel;
+    bool selected;
+    bool confirmed;
+} detector_watch_network_t;
+typedef struct {
+    detector_watch_phase_t phase;
+    detector_watch_network_t *networks;  // PSRAM, owned by the tab context
+    int count;
+    int selected_count;
+    int watched_count;
+    uint32_t scan_generation;
+    bool scan_complete;
+    bool scan_ack_seen;
+    bool scan_invalid;
+    bool selected_mode;
+    bool running;
+    bool remote_state_unknown;
+    bool watch_verified;
+    bool details_requested;
+    bool details_confirmed;
+    bool start_ack_seen;
+    bool legacy_retry_pending;
+    bool legacy_fallback;
+    bool trace_requested;
+    detector_trace_state_t trace_state;
+    char trace_confirming_bssid[18];
+    int trace_first_channel;
+    int trace_window_ms;
+    int trace_channel;
+    int trace_released_channel;
+    int trace_release_idle_ms;
+    int trace_failed_channel;
+    char trace_error[64];
+    bool defence_requested;
+    bool pmkid_decoy_requested;
+    detector_defence_state_t defence_state;
+    detector_defence_decision_t defence_decision;
+    detector_defence_decision_t defence_response;
+    int defence_targets;
+    int defence_channel;
+    char defence_bssid[18];
+    char defence_sta[18];
+    uint64_t defence_observations;
+    uint64_t defence_tx_pairs;
+    uint64_t defence_pmkid_m1;
+    uint64_t defence_responses;
+    uint64_t defence_satisfied;
+    uint64_t defence_errors;
+    uint64_t defence_dropped;
+    uint64_t defence_suppressed;
+    char error[128];
+} detector_watch_session_t;
+// Detector watch model end
+
+// Detector watch logic begin
+static bool detector_watch_mac_valid(const char *mac)
+{
+    if (!mac || strlen(mac) != 17) return false;
+    for (int i = 0; i < 17; ++i) {
+        if (i % 3 == 2 ? mac[i] != ':' : !isxdigit((unsigned char)mac[i])) return false;
+    }
+    return true;
+}
+
+static bool detector_watch_mac_equal(const char *left, const char *right)
+{
+    if (!detector_watch_mac_valid(left) || !detector_watch_mac_valid(right)) return false;
+    for (int i = 0; i < 17; ++i) {
+        if (toupper((unsigned char)left[i]) != toupper((unsigned char)right[i])) return false;
+    }
+    return true;
+}
+
+static void detector_watch_reset(detector_watch_session_t *session)
+{
+    if (!session) return;
+    detector_watch_network_t *networks = session->networks;
+    if (networks) memset(networks, 0, DETECTOR_WATCH_MAX * sizeof(*networks));
+    memset(session, 0, sizeof(*session));
+    session->networks = networks;
+    session->phase = networks ? DETECTOR_WATCH_STOPPED : DETECTOR_WATCH_ERROR;
+    if (!networks)
+        snprintf(session->error, sizeof(session->error), "Detector network storage unavailable (PSRAM)");
+}
+
+static void detector_watch_begin_scan(detector_watch_session_t *session, uint32_t generation)
+{
+    if (!session || session->remote_state_unknown) return;
+    detector_watch_reset(session);
+    if (!session->networks) return;
+    session->phase = DETECTOR_WATCH_SCANNING;
+    session->scan_generation = generation;
+}
+
+static bool detector_watch_ack_scan(detector_watch_session_t *session, const char *line)
+{
+    if (!session || session->phase != DETECTOR_WATCH_SCANNING || !line ||
+        !strstr(line, "Background scan started (")) return false;
+    session->scan_ack_seen = true;
+    return true;
+}
+
+static bool detector_watch_add_network(detector_watch_session_t *session, int index,
+                                       const char *ssid, const char *bssid, int channel)
+{
+    if (!session || !session->networks || !session->scan_ack_seen) return false;
+    if (session->phase != DETECTOR_WATCH_SCANNING || !ssid ||
+        strlen(ssid) > 32 || !detector_watch_mac_valid(bssid) ||
+        channel < 1 || channel > 255 || index != session->count + 1 ||
+        session->count >= DETECTOR_WATCH_MAX) {
+        if (session && session->phase == DETECTOR_WATCH_SCANNING) session->scan_invalid = true;
+        return false;
+    }
+    detector_watch_network_t *network = &session->networks[session->count++];
+    network->index = index;
+    snprintf(network->ssid, sizeof(network->ssid), "%s", ssid);
+    snprintf(network->bssid, sizeof(network->bssid), "%s", bssid);
+    network->channel = channel;
+    return true;
+}
+
+static bool detector_watch_finish_scan(detector_watch_session_t *session, const char *line)
+{
+    if (!session || session->phase != DETECTOR_WATCH_SCANNING ||
+        !session->scan_ack_seen || !line) return false;
+    const char *marker = "Scan results printed.";
+    bool exact = strcmp(line, marker) == 0;
+    for (const char *prefix = strstr(line, ": "); !exact && prefix;
+         prefix = strstr(prefix + 2, ": ")) {
+        exact = strcmp(prefix + 2, marker) == 0;
+    }
+    if (!exact) return false;
+    if (session->scan_invalid || session->count == 0) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        snprintf(session->error, sizeof(session->error), "%s",
+                 session->scan_invalid ? "Invalid/incomplete scan list" : "No networks in completed scan");
+        return false;
+    }
+    session->scan_complete = true;
+    session->phase = DETECTOR_WATCH_READY;
+    return true;
+}
+
+static bool detector_watch_select(detector_watch_session_t *session, int index, bool selected)
+{
+    if (!session || !session->networks || session->phase != DETECTOR_WATCH_READY ||
+        !session->scan_complete) return false;
+    for (int i = 0; i < session->count; ++i) {
+        detector_watch_network_t *network = &session->networks[i];
+        if (network->index != index) continue;
+        network->selected = selected;
+        session->selected_count = 0;
+        for (int j = 0; j < session->count; ++j) {
+            if (!session->networks[j].selected) continue;
+            bool already_counted = false;
+            for (int k = 0; k < j; ++k) {
+                if (session->networks[k].selected &&
+                    detector_watch_mac_equal(session->networks[k].bssid,
+                                             session->networks[j].bssid)) {
+                    already_counted = true;
+                    break;
+                }
+            }
+            if (!already_counted) session->selected_count++;
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool detector_watch_build_named_command(const detector_watch_session_t *session,
+                                                bool selected_mode, uint32_t generation,
+                                                const char *name, char *out,
+                                                size_t out_size)
+{
+    if (!session || !session->networks || !name || !out || !out_size) return false;
+    int used = snprintf(out, out_size, "%s", name);
+    if (used < 0 || (size_t)used >= out_size) return false;
+    if (!selected_mode) return true;
+    if ((session->phase != DETECTOR_WATCH_READY &&
+         !(session->phase == DETECTOR_WATCH_STARTING && session->legacy_retry_pending)) ||
+        !session->scan_complete ||
+        session->scan_generation != generation || session->selected_count < 1 ||
+        session->selected_count > DETECTOR_WATCH_MAX) return false;
+    int added = snprintf(out + used, out_size - (size_t)used, " --only");
+    if (added < 0 || (size_t)added >= out_size - (size_t)used) return false;
+    used += added;
+    for (int i = 0; i < session->count; ++i) {
+        if (!session->networks[i].selected) continue;
+        added = snprintf(out + used, out_size - (size_t)used, " %d", session->networks[i].index);
+        if (added < 0 || (size_t)added >= out_size - (size_t)used) return false;
+        used += added;
+    }
+    return true;
+}
+
+static bool detector_watch_build_command(const detector_watch_session_t *session,
+                                          bool selected_mode, uint32_t generation,
+                                          char *out, size_t out_size)
+{
+    return detector_watch_build_named_command(session, selected_mode, generation,
+                                              "deauth_detector", out, out_size);
+}
+
+static bool detector_watch_build_v2_command(const detector_watch_session_t *session,
+                                             bool selected_mode, uint32_t generation,
+                                             bool trace,
+                                             char *out, size_t out_size)
+{
+    if (!detector_watch_build_named_command(session, selected_mode, generation,
+                                            "deauth_detector_v2", out, out_size))
+        return false;
+    if (!trace) return true;
+    size_t used = strlen(out);
+    int added = snprintf(out + used, out_size - used, " trace");
+    return added >= 0 && (size_t)added < out_size - used;
+}
+
+static bool detector_watch_build_mode_command(const detector_watch_session_t *session,
+                                               bool selected_mode,
+                                               uint32_t generation,
+                                               bool trace, bool defence,
+                                               bool pmkid_decoy, char *out,
+                                               size_t out_size)
+{
+    if (pmkid_decoy && !defence) return false;
+    if (defence && (!selected_mode || !trace)) return false;
+    if (!detector_watch_build_v2_command(session, selected_mode, generation,
+                                         trace, out, out_size)) return false;
+    if (!defence) return true;
+    size_t used = strlen(out);
+    int added = snprintf(out + used, out_size - used, " defence%s",
+                         pmkid_decoy ? " pmkid-decoy" : "");
+    return added >= 0 && (size_t)added < out_size - used;
+}
+
+static bool detector_watch_is_unrecognized_command(const char *line)
+{
+    if (!line) return false;
+    while (*line == ' ' || *line == '\t') ++line;
+    if (line[0] == '>' && line[1] == ' ') line += 2;
+    while (*line == ' ' || *line == '\t') ++line;
+    return strcmp(line, "Unrecognized command") == 0;
+}
+
+static void detector_watch_set_trace_state(detector_watch_session_t *session,
+                                           detector_trace_state_t state)
+{
+    if (!session) return;
+    session->trace_state = state;
+    session->trace_confirming_bssid[0] = '\0';
+    session->trace_first_channel = 0;
+    session->trace_window_ms = 0;
+    session->trace_channel = 0;
+    session->trace_failed_channel = 0;
+    session->trace_error[0] = '\0';
+}
+
+static void detector_watch_clear_trace_release(detector_watch_session_t *session)
+{
+    if (!session) return;
+    session->trace_released_channel = 0;
+    session->trace_release_idle_ms = 0;
+}
+
+static void detector_watch_clear_defence(detector_watch_session_t *session)
+{
+    if (!session) return;
+    session->defence_requested = false;
+    session->pmkid_decoy_requested = false;
+    session->defence_state = DETECTOR_DEFENCE_OFF;
+    session->defence_decision = DETECTOR_DEFENCE_DECISION_NONE;
+    session->defence_response = DETECTOR_DEFENCE_DECISION_NONE;
+    session->defence_targets = 0;
+    session->defence_channel = 0;
+    session->defence_bssid[0] = '\0';
+    session->defence_sta[0] = '\0';
+    session->defence_observations = 0;
+    session->defence_tx_pairs = 0;
+    session->defence_pmkid_m1 = 0;
+    session->defence_responses = 0;
+    session->defence_satisfied = 0;
+    session->defence_errors = 0;
+    session->defence_dropped = 0;
+    session->defence_suppressed = 0;
+}
+
+static void detector_watch_begin_start_mode(detector_watch_session_t *session,
+                                            bool selected_mode, bool details,
+                                            bool trace)
+{
+    if (!session) return;
+    if (!session->networks) {
+        detector_watch_reset(session);
+        return;
+    }
+    session->phase = DETECTOR_WATCH_STARTING;
+    session->selected_mode = selected_mode;
+    session->running = false;
+    session->watch_verified = false;
+    session->watched_count = 0;
+    bool legacy_fallback = !details && session->legacy_retry_pending;
+    bool trace_dropped_for_legacy = legacy_fallback && session->trace_requested;
+    session->details_requested = details;
+    session->details_confirmed = false;
+    session->start_ack_seen = false;
+    session->legacy_retry_pending = false;
+    session->legacy_fallback = legacy_fallback;
+    session->trace_requested = details && trace;
+    detector_watch_set_trace_state(
+        session, trace_dropped_for_legacy ? DETECTOR_TRACE_LEGACY_DROPPED :
+                 session->trace_requested ? DETECTOR_TRACE_WAITING_ARM :
+                                            DETECTOR_TRACE_OFF);
+    detector_watch_clear_trace_release(session);
+    detector_watch_clear_defence(session);
+    session->error[0] = '\0';
+    for (int i = 0; i < session->count; ++i) session->networks[i].confirmed = false;
+}
+
+static void detector_watch_begin_start_details(detector_watch_session_t *session,
+                                               bool selected_mode, bool details)
+{
+    detector_watch_begin_start_mode(session, selected_mode, details, false);
+}
+
+static void detector_watch_begin_start_v2_mode(detector_watch_session_t *session,
+                                                bool selected_mode, bool trace,
+                                                bool defence, bool pmkid_decoy)
+{
+    detector_watch_begin_start_mode(session, selected_mode, true,
+                                    trace || defence);
+    if (!session) return;
+    session->defence_requested = defence;
+    session->pmkid_decoy_requested = defence && pmkid_decoy;
+    session->defence_state = defence ? DETECTOR_DEFENCE_WAITING_ARM :
+                                       DETECTOR_DEFENCE_OFF;
+}
+
+static void detector_watch_begin_start(detector_watch_session_t *session, bool selected_mode)
+{
+    detector_watch_begin_start_details(session, selected_mode, false);
+}
+
+static void detector_watch_stop(detector_watch_session_t *session);
+
+static const char *detector_watch_status_payload(const char *line)
+{
+    if (!line) return NULL;
+    while (*line == ' ' || *line == '\t') ++line;
+    if (strncmp(line, "I JanOS: ", 9) == 0) {
+        line += 9;
+        while (*line == ' ' || *line == '\t') ++line;
+    }
+    if (line[0] == '>' && line[1] == ' ') {
+        line += 2;
+        while (*line == ' ' || *line == '\t') ++line;
+    }
+    return line;
+}
+
+static bool detector_watch_payload_starts(const char *payload, const char *prefix)
+{
+    return payload && prefix && strncmp(payload, prefix, strlen(prefix)) == 0;
+}
+
+static bool detector_watch_payload_exact(const char *payload, const char *expected)
+{
+    if (!payload || !expected) return false;
+    size_t length = strlen(expected);
+    if (strncmp(payload, expected, length) != 0) return false;
+    const char *suffix = payload + length;
+    while (*suffix) {
+        if (suffix[0] != '\x1b' || suffix[1] != '[') return false;
+        suffix += 2;
+        while (isdigit((unsigned char)*suffix) || *suffix == ';') ++suffix;
+        if (*suffix != 'm') return false;
+        ++suffix;
+    }
+    return true;
+}
+
+static bool detector_watch_payload_ends(const char *payload, const char *suffix)
+{
+    if (!payload || !suffix) return false;
+    const char *ansi = strchr(payload, '\x1b');
+    size_t length = ansi ? (size_t)(ansi - payload) : strlen(payload);
+    size_t suffix_length = strlen(suffix);
+    return length >= suffix_length &&
+           memcmp(payload + length - suffix_length, suffix, suffix_length) == 0;
+}
+
+static bool detector_watch_is_stop_ack_line(const char *line)
+{
+    const char *payload = detector_watch_status_payload(line);
+    return detector_watch_payload_exact(payload, "All operations stopped.");
+}
+
+static bool detector_watch_is_partial_stop_line(const char *line)
+{
+    return detector_watch_payload_exact(detector_watch_status_payload(line),
+                                        "Deauth Detector stopped.");
+}
+
+static bool detector_watch_is_start_status_line(const char *line)
+{
+    return detector_watch_payload_starts(detector_watch_status_payload(line),
+                                         "Deauth Detector started -");
+}
+
+static bool detector_watch_is_start_ack_line(const char *line, bool selected_mode)
+{
+    const char *expected = selected_mode
+        ? "Deauth Detector started - monitoring selected channels for deauth frames..."
+        : "Deauth Detector started - scanning all channels for deauth frames...";
+    return detector_watch_payload_exact(detector_watch_status_payload(line), expected);
+}
+
+static bool detector_watch_is_watch_status_line(const char *line)
+{
+    return detector_watch_payload_starts(detector_watch_status_payload(line),
+                                         "[DETECTOR_WATCH] ");
+}
+
+static void detector_watch_confirm_start_if_ready(detector_watch_session_t *session)
+{
+    if (!session || session->phase != DETECTOR_WATCH_STARTING ||
+        !session->start_ack_seen ||
+        (session->details_requested && !session->details_confirmed) ||
+        (session->selected_mode && !session->watch_verified)) return;
+    session->phase = DETECTOR_WATCH_RUNNING;
+    session->running = true;
+    session->remote_state_unknown = false;
+}
+
+// A selected session gets its full WATCH verification window only after JanOS
+// has supplied the command acknowledgement and, for V2, the format marker.
+// Keeping the timestamp outside the wire model lets duplicate status lines be
+// harmless without mixing wall-clock policy into the parser.
+static bool detector_watch_start_watch_deadline(
+    const detector_watch_session_t *session, int64_t now_us,
+    int64_t *started_us)
+{
+    if (!session || !started_us || *started_us > 0 || now_us <= 0 ||
+        session->phase != DETECTOR_WATCH_STARTING || !session->selected_mode ||
+        !session->start_ack_seen ||
+        (session->details_requested && !session->details_confirmed) ||
+        session->watch_verified) return false;
+    *started_us = now_us;
+    return true;
+}
+
+static bool detector_watch_is_trace_status_line(const char *line)
+{
+    const char *payload = detector_watch_status_payload(line);
+    return payload && strncmp(payload, "[DETECTOR_TRACE] ",
+                              sizeof("[DETECTOR_TRACE] ") - 1) == 0;
+}
+
+static bool detector_watch_parse_literal(const char **cursor, const char *literal)
+{
+    if (!cursor || !*cursor || !literal) return false;
+    size_t length = strlen(literal);
+    if (strncmp(*cursor, literal, length) != 0) return false;
+    *cursor += length;
+    return true;
+}
+
+static bool detector_watch_parse_u64(const char **cursor, uint64_t maximum,
+                                     uint64_t *value)
+{
+    if (!cursor || !*cursor || !value || !isdigit((unsigned char)**cursor)) return false;
+    uint64_t parsed = 0;
+    do {
+        unsigned digit = (unsigned)(**cursor - '0');
+        if (parsed > maximum / 10U ||
+            (parsed == maximum / 10U && digit > maximum % 10U)) return false;
+        parsed = parsed * 10U + digit;
+        ++*cursor;
+    } while (isdigit((unsigned char)**cursor));
+    *value = parsed;
+    return true;
+}
+
+static bool detector_watch_parse_token(const char **cursor, char *out,
+                                       size_t out_size)
+{
+    if (!cursor || !*cursor || !out || out_size < 2) return false;
+    size_t length = 0;
+    while ((*cursor)[length] && (*cursor)[length] != ' ') {
+        unsigned char c = (unsigned char)(*cursor)[length];
+        if (!(isalnum(c) || c == '_' || c == '-' || c == ':') ||
+            length + 1 >= out_size) return false;
+        ++length;
+    }
+    if (!length) return false;
+    memcpy(out, *cursor, length);
+    out[length] = '\0';
+    *cursor += length;
+    return true;
+}
+
+static bool detector_watch_parse_mac_value(const char **cursor, bool allow_dash,
+                                           char out[18])
+{
+    if (!cursor || !*cursor || !out) return false;
+    if (allow_dash && (*cursor)[0] == '-' &&
+        ((*cursor)[1] == ' ' || (*cursor)[1] == '\0')) {
+        out[0] = '-';
+        out[1] = '\0';
+        ++*cursor;
+        return true;
+    }
+    if (strlen(*cursor) < 17) return false;
+    memcpy(out, *cursor, 17);
+    out[17] = '\0';
+    if (!detector_watch_mac_valid(out) ||
+        ((*cursor)[17] != ' ' && (*cursor)[17] != '\0')) return false;
+    *cursor += 17;
+    return true;
+}
+
+static bool detector_watch_is_defence_status_line(const char *line)
+{
+    const char *payload = detector_watch_status_payload(line);
+    return payload && strncmp(payload, "[DETECTOR_DEFENCE] ",
+                              sizeof("[DETECTOR_DEFENCE] ") - 1) == 0;
+}
+
+static bool detector_watch_defence_bssid_selected(
+    const detector_watch_session_t *session, const char *bssid)
+{
+    if (!session || !session->selected_mode || !session->watch_verified) return false;
+    for (int i = 0; i < session->count; ++i) {
+        if (session->networks[i].selected &&
+            detector_watch_mac_equal(session->networks[i].bssid, bssid)) return true;
+    }
+    return false;
+}
+
+// Defence records are session state only. A recognized marker is consumed even
+// when malformed or late so it can never reach history, CSV, counters, or alarms.
+static bool detector_watch_defence_status_line(detector_watch_session_t *session,
+                                               const char *line)
+{
+    if (!detector_watch_is_defence_status_line(line)) return false;
+    const char *payload = detector_watch_status_payload(line);
+    const char *prefix = "[DETECTOR_DEFENCE] ";
+    if (!payload || strncmp(payload, prefix, strlen(prefix)) != 0) return false;
+    bool active = session && session->defence_requested &&
+                  !session->remote_state_unknown && session->details_confirmed &&
+                  (session->phase == DETECTOR_WATCH_STARTING ||
+                   session->phase == DETECTOR_WATCH_RUNNING ||
+                   session->phase == DETECTOR_WATCH_STOPPING);
+    if (!active) return true;
+    const char *p = payload + strlen(prefix);
+    uint64_t a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0;
+    char first[32] = {0}, second[32] = {0}, third[64] = {0};
+    char error_token[64] = {0};
+    char bssid[18] = {0}, sta[18] = {0};
+
+    if (detector_watch_parse_literal(&p, "armed targets=") &&
+        detector_watch_parse_u64(&p, DETECTOR_WATCH_MAX, &a) &&
+        detector_watch_parse_literal(&p, " trace=fast pmkid=") &&
+        detector_watch_parse_token(&p, first, sizeof(first)) && *p == '\0' &&
+        a == (uint64_t)session->selected_count &&
+        ((!session->pmkid_decoy_requested && !strcmp(first, "monitor")) ||
+         (session->pmkid_decoy_requested && !strcmp(first, "decoy")))) {
+        session->defence_targets = (int)a;
+        session->defence_state = DETECTOR_DEFENCE_ARMED;
+        session->defence_decision = DETECTOR_DEFENCE_DECISION_NONE;
+        session->defence_response = DETECTOR_DEFENCE_DECISION_NONE;
+        session->defence_channel = 0;
+        session->defence_bssid[0] = '\0';
+        session->defence_sta[0] = '\0';
+        return true;
+    }
+
+    p = payload + strlen(prefix);
+    if (detector_watch_parse_literal(&p, "trigger=") &&
+        detector_watch_parse_token(&p, first, sizeof(first)) &&
+        detector_watch_parse_literal(&p, " BSSID=") &&
+        detector_watch_parse_mac_value(&p, false, bssid) &&
+        detector_watch_parse_literal(&p, " STA=") &&
+        detector_watch_parse_mac_value(&p, true, sta) &&
+        detector_watch_parse_literal(&p, " RX=") &&
+        detector_watch_parse_u64(&p, 255, &a) && a >= 1 &&
+        detector_watch_parse_literal(&p, " decision=") &&
+        detector_watch_parse_token(&p, second, sizeof(second)) &&
+        detector_watch_parse_literal(&p, " reason=") &&
+        detector_watch_parse_token(&p, third, sizeof(third)) && *p == '\0' &&
+        (!strcmp(first, "deauth") || !strcmp(first, "disassoc") ||
+         !strcmp(first, "csa") || !strcmp(first, "pmkid_probe")) &&
+        (!strcmp(second, "observe") ||
+         (!strcmp(second, "decoy_4way") && strcmp(first, "pmkid_probe")) ||
+         (!strcmp(second, "decoy_pmkid") && !strcmp(first, "pmkid_probe") &&
+          session->pmkid_decoy_requested)) &&
+        detector_watch_defence_bssid_selected(session, bssid)) {
+        // Monitor-only observations are telemetry, not a new response campaign.
+        // Keep the last JanOS-confirmed success/release visible until another
+        // decoy decision actually starts a campaign.
+        if (!strcmp(second, "observe") &&
+            (session->defence_state == DETECTOR_DEFENCE_TX_OK ||
+             session->defence_state == DETECTOR_DEFENCE_RELEASED)) return true;
+        memcpy(session->defence_bssid, bssid, sizeof(bssid));
+        memcpy(session->defence_sta, sta, sizeof(sta));
+        session->defence_channel = (int)a;
+        session->defence_decision = !strcmp(second, "decoy_4way")
+            ? DETECTOR_DEFENCE_DECISION_DECOY_4WAY
+            : !strcmp(second, "decoy_pmkid")
+                ? DETECTOR_DEFENCE_DECISION_DECOY_PMKID
+                : DETECTOR_DEFENCE_DECISION_OBSERVE;
+        session->defence_response = DETECTOR_DEFENCE_DECISION_NONE;
+        session->defence_state = DETECTOR_DEFENCE_TRIGGERED;
+        return true;
+    }
+
+    p = payload + strlen(prefix);
+    if (detector_watch_parse_literal(&p, "provisional_bssid=") &&
+        detector_watch_parse_mac_value(&p, false, bssid) &&
+        detector_watch_parse_literal(&p, " channel=") &&
+        detector_watch_parse_u64(&p, 255, &a) && a >= 1 && *p == '\0' &&
+        session->defence_state == DETECTOR_DEFENCE_TRIGGERED &&
+        (session->defence_decision == DETECTOR_DEFENCE_DECISION_DECOY_4WAY ||
+         session->defence_decision == DETECTOR_DEFENCE_DECISION_DECOY_PMKID) &&
+        detector_watch_mac_equal(session->defence_bssid, bssid) &&
+        detector_watch_defence_bssid_selected(session, bssid)) {
+        memcpy(session->defence_bssid, bssid, sizeof(bssid));
+        session->defence_channel = (int)a;
+        session->defence_state = DETECTOR_DEFENCE_PROVISIONAL;
+        return true;
+    }
+
+    p = payload + strlen(prefix);
+    if (detector_watch_parse_literal(&p, "tx=") &&
+        detector_watch_parse_token(&p, first, sizeof(first)) &&
+        detector_watch_parse_literal(&p, " stage=") &&
+        detector_watch_parse_token(&p, second, sizeof(second)) &&
+        detector_watch_parse_literal(&p, " result=") &&
+        detector_watch_parse_token(&p, third, sizeof(third)) &&
+        detector_watch_parse_literal(&p, " frames=") &&
+        detector_watch_parse_u64(&p, 2, &a) &&
+        detector_watch_parse_literal(&p, " latency_us=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &b) &&
+        detector_watch_parse_literal(&p, " error=") &&
+        detector_watch_parse_token(&p, error_token, sizeof(error_token)) && *p == '\0' &&
+        session->defence_state == DETECTOR_DEFENCE_PROVISIONAL &&
+        ((!strcmp(first, "decoy_4way") && !strcmp(second, "m1_m2") &&
+          session->defence_decision == DETECTOR_DEFENCE_DECISION_DECOY_4WAY) ||
+         (!strcmp(first, "decoy_pmkid") && !strcmp(second, "m1_pmkid") &&
+          session->pmkid_decoy_requested &&
+          session->defence_decision == DETECTOR_DEFENCE_DECISION_DECOY_PMKID)) &&
+        (!strcmp(third, "ok") || !strcmp(third, "error")) &&
+        ((!strcmp(third, "ok") && !strcmp(error_token, "none")) ||
+         (!strcmp(third, "error") && strcmp(error_token, "none")))) {
+        (void)b;
+        session->defence_response = session->defence_decision;
+        session->defence_decision = DETECTOR_DEFENCE_DECISION_NONE;
+        if (!strcmp(third, "ok")) {
+            if (session->defence_responses < UINT64_MAX) ++session->defence_responses;
+            session->defence_state = DETECTOR_DEFENCE_TX_OK;
+        } else {
+            if (session->defence_errors < UINT64_MAX) ++session->defence_errors;
+            session->defence_state = DETECTOR_DEFENCE_TX_ERROR;
+        }
+        return true;
+    }
+
+    p = payload + strlen(prefix);
+    if (detector_watch_parse_literal(&p, "suppressed=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &a) &&
+        detector_watch_parse_literal(&p, " reason=") &&
+        detector_watch_parse_token(&p, first, sizeof(first)) &&
+        detector_watch_parse_literal(&p, " BSSID=") &&
+        detector_watch_parse_mac_value(&p, false, bssid) &&
+        detector_watch_parse_literal(&p, " window_ms=") &&
+        detector_watch_parse_u64(&p, 1000, &b) && b == 1000 && *p == '\0' &&
+        detector_watch_defence_bssid_selected(session, bssid)) {
+        session->defence_suppressed = a;
+        return true;
+    }
+
+    p = payload + strlen(prefix);
+    if (detector_watch_parse_literal(&p, "released_bssid=") &&
+        detector_watch_parse_mac_value(&p, false, bssid) &&
+        detector_watch_parse_literal(&p, " channel=") &&
+        detector_watch_parse_u64(&p, 255, &a) && a >= 1 &&
+        detector_watch_parse_literal(&p, " reason=idle idle_ms=") &&
+        detector_watch_parse_u64(&p, 20000, &b) && b == 20000 &&
+        detector_watch_parse_literal(&p, " response=") &&
+        detector_watch_parse_token(&p, first, sizeof(first)) &&
+        detector_watch_parse_literal(&p, " suppressed=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &c) && *p == '\0' &&
+        (session->defence_state == DETECTOR_DEFENCE_TX_OK ||
+         session->defence_state == DETECTOR_DEFENCE_TX_ERROR) &&
+        detector_watch_mac_equal(session->defence_bssid, bssid) &&
+        ((!strcmp(first, "decoy_4way") &&
+          session->defence_response == DETECTOR_DEFENCE_DECISION_DECOY_4WAY) ||
+         (!strcmp(first, "decoy_pmkid") && session->pmkid_decoy_requested &&
+          session->defence_response == DETECTOR_DEFENCE_DECISION_DECOY_PMKID)) &&
+        detector_watch_defence_bssid_selected(session, bssid)) {
+        memcpy(session->defence_bssid, bssid, sizeof(bssid));
+        session->defence_channel = (int)a;
+        session->defence_suppressed = c;
+        session->defence_response = DETECTOR_DEFENCE_DECISION_NONE;
+        session->defence_state = DETECTOR_DEFENCE_RELEASED;
+        return true;
+    }
+
+    p = payload + strlen(prefix);
+    if (detector_watch_parse_literal(&p, "stopped observations=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &a) &&
+        detector_watch_parse_literal(&p, " tx_pairs=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &b) &&
+        detector_watch_parse_literal(&p, " pmkid_m1=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &c) &&
+        detector_watch_parse_literal(&p, " responses=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &d) &&
+        detector_watch_parse_literal(&p, " satisfied=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &e) &&
+        detector_watch_parse_literal(&p, " errors=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &f) &&
+        detector_watch_parse_literal(&p, " dropped=") &&
+        detector_watch_parse_u64(&p, UINT64_MAX, &g) &&
+        detector_watch_parse_literal(&p, " outcome=") &&
+        detector_watch_parse_token(&p, first, sizeof(first)) && *p == '\0' &&
+        (!strcmp(first, "responded") || !strcmp(first, "observed") ||
+         !strcmp(first, "idle"))) {
+        session->defence_observations = a;
+        session->defence_tx_pairs = b;
+        session->defence_pmkid_m1 = c;
+        session->defence_responses = d;
+        session->defence_satisfied = e;
+        session->defence_errors = f;
+        session->defence_dropped = g;
+        return true;
+    }
+    return true;
+}
+
+static void detector_watch_clear_trace_lock(detector_watch_session_t *session)
+{
+    detector_watch_set_trace_state(session, DETECTOR_TRACE_OFF);
+    detector_watch_clear_trace_release(session);
+}
+
+// Trace records describe detector session state only. They are deliberately
+// consumed before event parsing so they cannot enter history, CSV, counters,
+// or the alarm path.
+static bool detector_watch_trace_status_line(detector_watch_session_t *session,
+                                             const char *line)
+{
+    const char *payload = detector_watch_status_payload(line);
+    const char *prefix = "[DETECTOR_TRACE] ";
+    if (!payload || strncmp(payload, prefix, strlen(prefix)) != 0) return false;
+    bool active = session && !session->remote_state_unknown &&
+                  (session->phase == DETECTOR_WATCH_RUNNING ||
+                   session->phase == DETECTOR_WATCH_STARTING) &&
+                  session->details_confirmed && session->trace_requested;
+    if (!active) return true;
+    payload += strlen(prefix);
+    if ((!strcmp(payload, "armed") ||
+         (!strncmp(payload, "armed", 5) && payload[5] == '\x1b')) &&
+        (session->trace_state == DETECTOR_TRACE_WAITING_ARM ||
+         session->trace_state == DETECTOR_TRACE_ARMED ||
+         session->trace_state == DETECTOR_TRACE_RELEASED ||
+         session->trace_state == DETECTOR_TRACE_RETRY_READY)) {
+        detector_watch_set_trace_state(session, DETECTOR_TRACE_ARMED);
+        return true;
+    }
+    const char *confirming = "confirming_bssid=";
+    if (strncmp(payload, confirming, strlen(confirming)) == 0 &&
+        session->trace_state != DETECTOR_TRACE_LOCKED) {
+        const char *bssid = payload + strlen(confirming);
+        char parsed_bssid[18] = {0};
+        if (strlen(bssid) < 18 || bssid[17] != ' ') return true;
+        memcpy(parsed_bssid, bssid, 17);
+        if (!detector_watch_mac_valid(parsed_bssid)) return true;
+        const char *first = bssid + 18;
+        const char *first_prefix = "first_channel=";
+        if (strncmp(first, first_prefix, strlen(first_prefix)) != 0) return true;
+        char *end = NULL;
+        long channel = strtol(first + strlen(first_prefix), &end, 10);
+        if (end == first + strlen(first_prefix) || channel < 1 || channel > 255 ||
+            strncmp(end, " window_ms=", 11) != 0) return true;
+        const char *window = end + 11;
+        long window_ms = strtol(window, &end, 10);
+        if (end == window || window_ms != 1000 ||
+            (*end != '\0' && *end != '\x1b')) return true;
+        detector_watch_set_trace_state(session, DETECTOR_TRACE_CONFIRMING);
+        detector_watch_clear_trace_release(session);
+        memcpy(session->trace_confirming_bssid, parsed_bssid,
+               sizeof(session->trace_confirming_bssid));
+        session->trace_first_channel = (int)channel;
+        session->trace_window_ms = (int)window_ms;
+        return true;
+    }
+    const char *released = "released_channel=";
+    const char *locked = "locked_channel=";
+    const char *failed = "lock_failed_channel=";
+    if (strncmp(payload, released, strlen(released)) == 0) {
+        char *end = NULL;
+        long channel = strtol(payload + strlen(released), &end, 10);
+        const char *idle_prefix = " reason=idle idle_ms=";
+        if (end == payload + strlen(released) || channel < 1 || channel > 255 ||
+            strncmp(end, idle_prefix, strlen(idle_prefix)) != 0) return true;
+        const char *idle = end + strlen(idle_prefix);
+        long idle_ms = strtol(idle, &end, 10);
+        if (end == idle || idle_ms != 20000 ||
+            (*end != '\0' && *end != '\x1b')) return true;
+        detector_watch_set_trace_state(session, DETECTOR_TRACE_RELEASED);
+        session->trace_released_channel = (int)channel;
+        session->trace_release_idle_ms = (int)idle_ms;
+        return true;
+    }
+    if (strncmp(payload, locked, strlen(locked)) == 0) {
+        char *end = NULL;
+        long channel = strtol(payload + strlen(locked), &end, 10);
+        if (end == payload + strlen(locked) || channel < 1 || channel > 255 ||
+            (*end != '\0' && *end != '\x1b')) return true;
+        detector_watch_set_trace_state(session, DETECTOR_TRACE_LOCKED);
+        detector_watch_clear_trace_release(session);
+        session->trace_channel = (int)channel;
+        return true;
+    }
+    if (strncmp(payload, failed, strlen(failed)) == 0) {
+        char *end = NULL;
+        long channel = strtol(payload + strlen(failed), &end, 10);
+        if (end == payload + strlen(failed) || channel < 1 || channel > 255 ||
+            strncmp(end, " error=", 7) != 0) return true;
+        const char *error = end + 7;
+        size_t length = 0;
+        while (error[length] && error[length] != '\x1b') {
+            unsigned char c = (unsigned char)error[length];
+            if (c < 32 || c > 126 || ++length >= sizeof(session->trace_error))
+                return true;
+        }
+        if (length == 0) return true;
+        detector_watch_set_trace_state(session, DETECTOR_TRACE_RETRY_READY);
+        detector_watch_clear_trace_release(session);
+        session->trace_failed_channel = (int)channel;
+        memcpy(session->trace_error, error, length);
+        session->trace_error[length] = '\0';
+        return true;
+    }
+    return true;
+}
+
+static void detector_watch_status_line(detector_watch_session_t *session, const char *line)
+{
+    if (!session || !line) return;
+    if (detector_watch_defence_status_line(session, line)) return;
+    if (detector_watch_trace_status_line(session, line)) return;
+    const char *payload = detector_watch_status_payload(line);
+    if ((session->phase == DETECTOR_WATCH_STOPPING ||
+         (session->phase == DETECTOR_WATCH_ERROR && session->running)) &&
+        detector_watch_is_partial_stop_line(line)) {
+        session->remote_state_unknown = true;
+        snprintf(session->error, sizeof(session->error),
+                 "JanOS reported detector task stopped without final global acknowledgement");
+        return;
+    }
+    if ((session->phase == DETECTOR_WATCH_STOPPING ||
+         (session->phase == DETECTOR_WATCH_ERROR && session->running)) &&
+        detector_watch_is_stop_ack_line(line)) {
+        bool preserve_error = session->phase == DETECTOR_WATCH_ERROR;
+        session->running = false;
+        session->remote_state_unknown = false;
+        session->trace_requested = false;
+        detector_watch_clear_trace_lock(session);
+        detector_watch_clear_defence(session);
+        if (!preserve_error) detector_watch_stop(session);
+        return;
+    }
+    const char *format_prefix = "[DETECTOR_INFO] format=";
+    if (detector_watch_payload_starts(payload, format_prefix) &&
+        session->phase == DETECTOR_WATCH_STARTING && session->details_requested) {
+        const char *format = payload + strlen(format_prefix);
+        const char *after = format + sizeof("deauth_v2") - 1;
+        if (strncmp(format, "deauth_v2", sizeof("deauth_v2") - 1) ||
+            (*after != '\0' && *after != '\x1b')) {
+            session->phase = DETECTOR_WATCH_ERROR;
+            session->remote_state_unknown = session->start_ack_seen;
+            snprintf(session->error, sizeof(session->error),
+                     "JanOS confirmed an unexpected detector format");
+            return;
+        }
+        session->details_confirmed = true;
+        if (!session->selected_mode) session->watch_verified = true;
+        detector_watch_confirm_start_if_ready(session);
+        return;
+    }
+    if (detector_watch_payload_starts(payload, "[DETECTOR_INFO]")) return;
+    if (session->phase == DETECTOR_WATCH_STARTING &&
+        detector_watch_is_start_status_line(line)) {
+        if (!detector_watch_is_start_ack_line(line, session->selected_mode)) {
+            session->phase = DETECTOR_WATCH_ERROR;
+            snprintf(session->error, sizeof(session->error),
+                     "JanOS confirmed a different detector mode");
+            return;
+        }
+        session->start_ack_seen = true;
+        if (!session->selected_mode) session->watch_verified = true;
+        detector_watch_confirm_start_if_ready(session);
+        return;
+    }
+    if (session->phase == DETECTOR_WATCH_STARTING &&
+        detector_watch_is_unrecognized_command(line)) {
+        if (session->defence_requested) {
+            session->phase = DETECTOR_WATCH_ERROR;
+            session->running = false;
+            session->remote_state_unknown = false;
+            session->legacy_retry_pending = false;
+            session->defence_state = DETECTOR_DEFENCE_UNSUPPORTED;
+            snprintf(session->error, sizeof(session->error),
+                     "Defence unsupported by this JanOS; detector not started");
+            return;
+        }
+        if (session->details_requested && !session->start_ack_seen &&
+            !session->details_confirmed) {
+            session->legacy_retry_pending = true;
+        } else {
+            session->phase = DETECTOR_WATCH_ERROR;
+            session->remote_state_unknown = session->start_ack_seen;
+            snprintf(session->error, sizeof(session->error), "JanOS did not recognize detector command");
+        }
+        return;
+    }
+    if (session->phase == DETECTOR_WATCH_STARTING && session->trace_requested &&
+        (detector_watch_payload_starts(payload, "Invalid detector index 'trace'") ||
+         detector_watch_payload_starts(payload, "Invalid watch index 'trace'")) &&
+        detector_watch_payload_ends(payload, "Detector not started.")) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        session->running = false;
+        session->remote_state_unknown = false;
+        session->legacy_retry_pending = false;
+        detector_watch_set_trace_state(session, DETECTOR_TRACE_UNSUPPORTED);
+        if (session->defence_requested) {
+            session->defence_state = DETECTOR_DEFENCE_UNSUPPORTED;
+            snprintf(session->error, sizeof(session->error),
+                     "Defence unsupported by this JanOS; detector not started");
+        } else {
+            snprintf(session->error, sizeof(session->error),
+                     "Trace unsupported by this JanOS; detector not started");
+        }
+        return;
+    }
+    if (session->phase == DETECTOR_WATCH_STARTING && session->defence_requested &&
+        ((detector_watch_payload_starts(payload, "Invalid detector index 'defence'") ||
+          detector_watch_payload_starts(payload, "Invalid watch index 'defence'") ||
+          detector_watch_payload_starts(payload, "Invalid detector index 'pmkid-decoy'") ||
+          detector_watch_payload_starts(payload, "Invalid watch index 'pmkid-decoy'")) &&
+         detector_watch_payload_ends(payload, "Detector not started."))) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        session->running = false;
+        session->remote_state_unknown = false;
+        session->legacy_retry_pending = false;
+        session->defence_state = DETECTOR_DEFENCE_UNSUPPORTED;
+        snprintf(session->error, sizeof(session->error),
+                 "Defence unsupported by this JanOS; detector not started");
+        return;
+    }
+    if (session->phase == DETECTOR_WATCH_STARTING && session->defence_requested &&
+        detector_watch_payload_exact(
+            payload, "Defence requires --only protected scan indices.")) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        session->running = false;
+        session->remote_state_unknown = false;
+        session->legacy_retry_pending = false;
+        session->defence_state = DETECTOR_DEFENCE_UNSUPPORTED;
+        snprintf(session->error, sizeof(session->error),
+                 "Defence requires selected protected networks");
+        return;
+    }
+    if (session->phase == DETECTOR_WATCH_STARTING &&
+        detector_watch_payload_exact(
+            payload, "Invalid detector option; use --only before scan indices.")) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        session->remote_state_unknown = session->defence_requested
+                                            ? false : session->start_ack_seen;
+        session->legacy_retry_pending = false;
+        if (session->defence_requested) {
+            session->defence_state = DETECTOR_DEFENCE_UNSUPPORTED;
+            snprintf(session->error, sizeof(session->error),
+                     "Defence unsupported by this JanOS; detector not started");
+        } else {
+            snprintf(session->error, sizeof(session->error),
+                     "JanOS rejected detector command");
+        }
+        return;
+    }
+    if (session->phase == DETECTOR_WATCH_STARTING &&
+        payload[0] != '[' && strncmp(payload, "Output:", 7) != 0 &&
+        (strstr(payload, "Detector not started") || strstr(payload, "already active") ||
+         strstr(payload, "No completed scan results") || strstr(payload, "Invalid watch index") ||
+         strstr(payload, "No valid channels selected") || strstr(payload, "receiver setup failed") ||
+         strstr(payload, "initial channel") || strstr(payload, "Failed to create Deauth Detector") ||
+         strstr(payload, "Scan timed out") || strstr(payload, "Scan already in progress") ||
+         strstr(payload, "No scan results available"))) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        if (strstr(payload, "already active")) session->remote_state_unknown = true;
+        snprintf(session->error, sizeof(session->error), "%.127s", payload);
+        return;
+    }
+    const char *watch = detector_watch_is_watch_status_line(line) ? payload : NULL;
+    bool verifying_during_start = session->phase == DETECTOR_WATCH_STARTING;
+    if (!watch || !session->selected_mode ||
+        (session->phase != DETECTOR_WATCH_RUNNING && !verifying_during_start)) return;
+    unsigned count = 0, ordinal = 0, total = 0, channel = 0;
+    char bssid[18] = {0};
+    int parsed_length = 0;
+    if (sscanf(watch,
+               "[DETECTOR_WATCH] count=%u ap=%u/%u CH=%u BSSID=%17[0-9A-Fa-f:]%n",
+               &count, &ordinal, &total, &channel, bssid, &parsed_length) != 5 ||
+        parsed_length <= 0 ||
+        strncmp(watch + parsed_length, " SSID=", sizeof(" SSID=") - 1) != 0 ||
+        count != (unsigned)session->selected_count || total != count ||
+        ordinal != (unsigned)session->watched_count + 1 ||
+        ordinal > count || !detector_watch_mac_valid(bssid)) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        snprintf(session->error, sizeof(session->error), "WATCH response malformed or count mismatch");
+        return;
+    }
+    detector_watch_network_t *matching = NULL;
+    detector_watch_network_t *first_scan_row = NULL;
+    for (int i = 0; i < session->count; ++i) {
+        detector_watch_network_t *candidate = &session->networks[i];
+        if (!first_scan_row && detector_watch_mac_equal(candidate->bssid, bssid))
+            first_scan_row = candidate;
+        if (candidate->selected && detector_watch_mac_equal(candidate->bssid, bssid)) {
+            matching = candidate;
+            break;
+        }
+    }
+    if (!matching || !first_scan_row || first_scan_row->channel != (int)channel ||
+        matching->confirmed) {
+        session->phase = DETECTOR_WATCH_ERROR;
+        snprintf(session->error, sizeof(session->error), "WATCH BSSID/channel mismatch");
+        return;
+    }
+    for (int i = 0; i < session->count; ++i) {
+        if (session->networks[i].selected &&
+            detector_watch_mac_equal(session->networks[i].bssid, bssid))
+            session->networks[i].confirmed = true;
+    }
+    session->watched_count++;
+    session->watch_verified = session->watched_count == session->selected_count;
+    detector_watch_confirm_start_if_ready(session);
+}
+
+static bool detector_watch_accept_event(const detector_watch_session_t *session,
+                                         const char *bssid)
+{
+    if (!session || !session->networks || session->phase != DETECTOR_WATCH_RUNNING || !session->running ||
+        !detector_watch_mac_valid(bssid)) return false;
+    if (!session->selected_mode) return true;
+    if (!session->watch_verified) return false;
+    for (int i = 0; i < session->count; ++i) {
+        if (session->networks[i].selected &&
+            detector_watch_mac_equal(session->networks[i].bssid, bssid)) return true;
+    }
+    return false;
+}
+
+static void detector_watch_connection_lost(detector_watch_session_t *session)
+{
+    if (!session) return;
+    detector_watch_session_t previous = *session;
+    bool remote_may_run = previous.running || previous.remote_state_unknown ||
+                          previous.phase == DETECTOR_WATCH_STARTING ||
+                          previous.phase == DETECTOR_WATCH_RUNNING ||
+                          previous.phase == DETECTOR_WATCH_STOPPING;
+    detector_watch_reset(session);
+    session->phase = DETECTOR_WATCH_ERROR;
+    if (remote_may_run) {
+        session->remote_state_unknown = true;
+        session->details_requested = previous.details_requested;
+        session->details_confirmed = previous.details_confirmed;
+        session->legacy_fallback = previous.legacy_fallback;
+        session->trace_requested = previous.trace_requested;
+        session->trace_state = previous.trace_state;
+        memcpy(session->trace_confirming_bssid, previous.trace_confirming_bssid,
+               sizeof(session->trace_confirming_bssid));
+        session->trace_first_channel = previous.trace_first_channel;
+        session->trace_window_ms = previous.trace_window_ms;
+        session->trace_channel = previous.trace_channel;
+        session->trace_released_channel = previous.trace_released_channel;
+        session->trace_release_idle_ms = previous.trace_release_idle_ms;
+        session->trace_failed_channel = previous.trace_failed_channel;
+        memcpy(session->trace_error, previous.trace_error,
+               sizeof(session->trace_error));
+        session->defence_requested = previous.defence_requested;
+        session->pmkid_decoy_requested = previous.pmkid_decoy_requested;
+        session->defence_state = previous.defence_state;
+        session->defence_decision = previous.defence_decision;
+        session->defence_response = previous.defence_response;
+        session->defence_targets = previous.defence_targets;
+        session->defence_channel = previous.defence_channel;
+        memcpy(session->defence_bssid, previous.defence_bssid,
+               sizeof(session->defence_bssid));
+        memcpy(session->defence_sta, previous.defence_sta,
+               sizeof(session->defence_sta));
+        session->defence_observations = previous.defence_observations;
+        session->defence_tx_pairs = previous.defence_tx_pairs;
+        session->defence_pmkid_m1 = previous.defence_pmkid_m1;
+        session->defence_responses = previous.defence_responses;
+        session->defence_satisfied = previous.defence_satisfied;
+        session->defence_errors = previous.defence_errors;
+        session->defence_dropped = previous.defence_dropped;
+        session->defence_suppressed = previous.defence_suppressed;
+    }
+    snprintf(session->error, sizeof(session->error),
+             "Detector UART disconnected; scan selection cleared");
+}
+
+static void detector_watch_timeout(detector_watch_session_t *session)
+{
+    if (!session || (session->phase != DETECTOR_WATCH_STARTING &&
+                     session->phase != DETECTOR_WATCH_STOPPING)) return;
+    bool stop_timeout = session->phase == DETECTOR_WATCH_STOPPING;
+    session->phase = DETECTOR_WATCH_ERROR;
+    session->remote_state_unknown = true;
+    session->legacy_retry_pending = false;
+    if (!stop_timeout) session->running = false;
+    snprintf(session->error, sizeof(session->error), "%s",
+             stop_timeout ? "No stop confirmation from JanOS; remote state unknown" :
+                            "No start confirmation from JanOS (or V2 format); remote state unknown");
+}
+
+static void detector_watch_watch_timeout(detector_watch_session_t *session)
+{
+    if (!session ||
+        (session->phase != DETECTOR_WATCH_STARTING &&
+         session->phase != DETECTOR_WATCH_RUNNING) ||
+        !session->selected_mode || session->watch_verified) return;
+    session->phase = DETECTOR_WATCH_ERROR;
+    session->remote_state_unknown = true;
+    snprintf(session->error, sizeof(session->error),
+             "JanOS did not confirm selected BSSID watch; remote state unknown");
+}
+
+static void detector_watch_emergency_stop(detector_watch_session_t *session)
+{
+    if (!session) return;
+    session->phase = DETECTOR_WATCH_ERROR;
+    session->remote_state_unknown = true;
+    session->watch_verified = false;
+}
+
+static void detector_watch_stop_unconfirmed(detector_watch_session_t *session)
+{
+    if (!session) return;
+    session->phase = DETECTOR_WATCH_ERROR;
+    session->remote_state_unknown = true;
+    session->watch_verified = false;
+    snprintf(session->error, sizeof(session->error),
+             "No stop confirmation from JanOS; remote state unknown");
+}
+
+static void detector_watch_begin_stop(detector_watch_session_t *session)
+{
+    if (!session) return;
+    session->phase = DETECTOR_WATCH_STOPPING;
+    session->watch_verified = false;
+    session->error[0] = '\0';
+}
+
+static void detector_watch_stop(detector_watch_session_t *session)
+{
+    if (!session) return;
+    session->phase = DETECTOR_WATCH_STOPPED;
+    session->running = false;
+    session->remote_state_unknown = false;
+    session->watch_verified = false;
+    session->scan_complete = false;
+    session->selected_count = 0;
+    session->watched_count = 0;
+    session->trace_requested = false;
+    detector_watch_clear_trace_lock(session);
+    detector_watch_clear_defence(session);
+    for (int i = 0; i < session->count; ++i) {
+        session->networks[i].selected = false;
+        session->networks[i].confirmed = false;
+    }
+}
+// Detector watch logic end
+
+// Detector forensic model begin
+#define DETECTOR_FORENSIC_CAPACITY 128
+#define DETECTOR_FORENSIC_MAX_LINE 512
+#define DETECTOR_FORENSIC_BURST_GAP_US 20000000ULL
+
+typedef enum {
+    DETECTOR_FORENSIC_DEAUTH,
+    DETECTOR_FORENSIC_DISASSOC
+} detector_forensic_frame_t;
+
+typedef enum {
+    DETECTOR_FORENSIC_INSUFFICIENT_SEQUENCE,
+    DETECTOR_FORENSIC_SEQUENCE_DELTA,
+    DETECTOR_FORENSIC_RETRANSMISSION,
+    DETECTOR_FORENSIC_REPEATED_SEQUENCE
+} detector_forensic_sequence_state_t;
+
+typedef struct {
+    detector_forensic_frame_t frame;
+    bool channel_known;
+    uint16_t channel;
+    char bssid[18];
+    char tx[18];
+    char da[18];
+    bool rssi_known;
+    int16_t rssi;
+    bool reason_known;
+    uint16_t reason;
+    bool seq_known;
+    uint16_t seq;
+    bool retry_known;
+    uint8_t retry;
+    bool protected_known;
+    uint8_t protected_value;
+    bool fc_known;
+    uint16_t fc;
+    uint64_t ts_us;
+    bool gap_known;
+    uint64_t gap_us;
+    detector_forensic_sequence_state_t sequence_state;
+    uint16_t sequence_delta;
+} detector_forensic_row_t;
+
+typedef struct {
+    detector_forensic_row_t *rows;
+    size_t capacity;
+    size_t count;
+    bool active;
+    bool finalized;
+    bool marker_seen;
+    int owner_tab;
+    int owner_port;
+    uint32_t owner_link_generation;
+    uint32_t owner_command_generation;
+    uint32_t owner_scan_generation;
+    uint64_t accepted;
+    uint64_t local_dropped;
+    uint64_t burst_count;
+    uint64_t largest_burst;
+    uint64_t current_burst;
+    bool has_last;
+    detector_forensic_frame_t last_frame;
+    char last_bssid[18];
+    char last_tx[18];
+    char last_da[18];
+    uint64_t last_ts_us;
+} detector_forensic_session_t;
+
+typedef struct {
+    size_t unique_bssid;
+    size_t unique_da;
+    uint64_t rssi_known;
+    int rssi_min;
+    int rssi_average;
+    int rssi_max;
+    uint64_t protected_count;
+    uint64_t unprotected_count;
+    uint64_t protected_unknown;
+    uint64_t retry_count;
+    uint64_t retry_unknown;
+} detector_forensic_stats_t;
+
+static void detector_forensic_increment(uint64_t *value)
+{
+    if (value && *value < UINT64_MAX) ++*value;
+}
+
+static bool detector_forensic_same_stream(const detector_forensic_row_t *left,
+                                          const detector_forensic_row_t *right)
+{
+    return left && right && left->frame == right->frame &&
+           strcmp(left->bssid, right->bssid) == 0 &&
+           strcmp(left->tx, right->tx) == 0 &&
+           strcmp(left->da, right->da) == 0;
+}
+
+static void detector_forensic_reset(detector_forensic_session_t *session,
+                                    detector_forensic_row_t *rows,
+                                    size_t capacity)
+{
+    if (!session) return;
+    memset(session, 0, sizeof(*session));
+    session->rows = rows;
+    session->capacity = capacity > DETECTOR_FORENSIC_CAPACITY
+                            ? DETECTOR_FORENSIC_CAPACITY
+                            : capacity;
+    if (rows && session->capacity)
+        memset(rows, 0, session->capacity * sizeof(*rows));
+}
+
+static void detector_forensic_recompute_sequences(
+    detector_forensic_session_t *session)
+{
+    if (!session || !session->rows) return;
+    for (size_t i = 0; i < session->count; ++i) {
+        detector_forensic_row_t *row = &session->rows[i];
+        row->sequence_state = DETECTOR_FORENSIC_INSUFFICIENT_SEQUENCE;
+        row->sequence_delta = 0;
+        if (!row->seq_known) continue;
+        for (size_t j = i; j > 0; --j) {
+            const detector_forensic_row_t *previous = &session->rows[j - 1];
+            if (!previous->seq_known ||
+                !detector_forensic_same_stream(previous, row)) continue;
+            row->sequence_delta =
+                (uint16_t)((row->seq + 4096U - previous->seq) & 0x0FFFU);
+            if (row->sequence_delta == 0 && row->retry_known && row->retry)
+                row->sequence_state = DETECTOR_FORENSIC_RETRANSMISSION;
+            else if (row->sequence_delta == 0 && row->retry_known && !row->retry)
+                row->sequence_state = DETECTOR_FORENSIC_REPEATED_SEQUENCE;
+            else
+                row->sequence_state = DETECTOR_FORENSIC_SEQUENCE_DELTA;
+            break;
+        }
+    }
+}
+
+static bool detector_forensic_accept(detector_forensic_session_t *session,
+                                     detector_forensic_row_t *row)
+{
+    if (!session || !row || !session->rows || session->capacity == 0) return false;
+
+    detector_forensic_row_t last = {0};
+    if (session->has_last) {
+        last.frame = session->last_frame;
+        memcpy(last.bssid, session->last_bssid, sizeof(last.bssid));
+        memcpy(last.tx, session->last_tx, sizeof(last.tx));
+        memcpy(last.da, session->last_da, sizeof(last.da));
+        row->gap_known = row->ts_us >= session->last_ts_us;
+        row->gap_us = row->gap_known ? row->ts_us - session->last_ts_us : 0;
+    } else {
+        row->gap_known = false;
+        row->gap_us = 0;
+    }
+    bool new_burst = !session->has_last ||
+                     !detector_forensic_same_stream(&last, row) ||
+                     !row->gap_known || row->gap_us > DETECTOR_FORENSIC_BURST_GAP_US;
+    if (new_burst) {
+        detector_forensic_increment(&session->burst_count);
+        session->current_burst = 1;
+    } else {
+        detector_forensic_increment(&session->current_burst);
+    }
+    if (session->current_burst > session->largest_burst)
+        session->largest_burst = session->current_burst;
+
+    if (session->count == session->capacity) {
+        memmove(session->rows, session->rows + 1,
+                (session->capacity - 1) * sizeof(*session->rows));
+        --session->count;
+        detector_forensic_increment(&session->local_dropped);
+    }
+    session->rows[session->count++] = *row;
+    detector_forensic_recompute_sequences(session);
+    row->sequence_state = session->rows[session->count - 1].sequence_state;
+    row->sequence_delta = session->rows[session->count - 1].sequence_delta;
+    detector_forensic_increment(&session->accepted);
+    session->has_last = true;
+    session->last_frame = row->frame;
+    memcpy(session->last_bssid, row->bssid, sizeof(session->last_bssid));
+    memcpy(session->last_tx, row->tx, sizeof(session->last_tx));
+    memcpy(session->last_da, row->da, sizeof(session->last_da));
+    session->last_ts_us = row->ts_us;
+    return true;
+}
+
+static void detector_forensic_begin_session(
+    detector_forensic_session_t *session, detector_forensic_row_t *rows,
+    size_t capacity, int owner_tab, int owner_port, uint32_t link_generation,
+    uint32_t command_generation, uint32_t scan_generation)
+{
+    detector_forensic_reset(session, rows, capacity);
+    if (!session || !rows || session->capacity == 0) return;
+    session->active = true;
+    session->owner_tab = owner_tab;
+    session->owner_port = owner_port;
+    session->owner_link_generation = link_generation;
+    session->owner_command_generation = command_generation;
+    session->owner_scan_generation = scan_generation;
+}
+
+static bool detector_forensic_accept_owned(
+    detector_forensic_session_t *session, detector_forensic_row_t *row,
+    int tab, int port, uint32_t link_generation, uint32_t command_generation,
+    uint32_t scan_generation, bool bssid_allowed)
+{
+    if (!session || !session->active || session->finalized || !bssid_allowed ||
+        session->owner_tab != tab || session->owner_port != port ||
+        session->owner_link_generation != link_generation ||
+        session->owner_command_generation != command_generation ||
+        session->owner_scan_generation != scan_generation) return false;
+    if (!detector_forensic_accept(session, row)) return false;
+    session->marker_seen = true;
+    return true;
+}
+
+static void detector_forensic_finalize(detector_forensic_session_t *session)
+{
+    if (!session || !session->active) return;
+    session->active = false;
+    session->finalized = true;
+}
+
+static void detector_forensic_compute_stats(
+    const detector_forensic_session_t *session, detector_forensic_stats_t *stats)
+{
+    if (!stats) return;
+    memset(stats, 0, sizeof(*stats));
+    if (!session || !session->rows) return;
+    int64_t rssi_sum = 0;
+    for (size_t i = 0; i < session->count; ++i) {
+        const detector_forensic_row_t *row = &session->rows[i];
+        bool new_bssid = true, new_da = true;
+        for (size_t j = 0; j < i; ++j) {
+            if (!strcmp(session->rows[j].bssid, row->bssid)) new_bssid = false;
+            if (!strcmp(session->rows[j].da, row->da)) new_da = false;
+        }
+        if (new_bssid) ++stats->unique_bssid;
+        if (new_da) ++stats->unique_da;
+        if (row->rssi_known) {
+            if (stats->rssi_known == 0 || row->rssi < stats->rssi_min)
+                stats->rssi_min = row->rssi;
+            if (stats->rssi_known == 0 || row->rssi > stats->rssi_max)
+                stats->rssi_max = row->rssi;
+            rssi_sum += row->rssi;
+            detector_forensic_increment(&stats->rssi_known);
+        }
+        if (!row->protected_known) detector_forensic_increment(&stats->protected_unknown);
+        else if (row->protected_value) detector_forensic_increment(&stats->protected_count);
+        else detector_forensic_increment(&stats->unprotected_count);
+        if (!row->retry_known) detector_forensic_increment(&stats->retry_unknown);
+        else if (row->retry) detector_forensic_increment(&stats->retry_count);
+    }
+    if (stats->rssi_known) {
+        int64_t magnitude = rssi_sum < 0 ? -rssi_sum : rssi_sum;
+        int64_t rounded = (magnitude + (int64_t)stats->rssi_known / 2) /
+                          (int64_t)stats->rssi_known;
+        stats->rssi_average = (int)(rssi_sum < 0 ? -rounded : rounded);
+    }
+}
+// Detector forensic model end
+
+// Detector forensic logic begin
+static bool detector_forensic_literal(const char **cursor, const char *literal)
+{
+    size_t length = strlen(literal);
+    if (!cursor || !*cursor || strncmp(*cursor, literal, length) != 0) return false;
+    *cursor += length;
+    return true;
+}
+
+static bool detector_forensic_u64(const char **cursor, uint64_t maximum,
+                                  uint64_t *value)
+{
+    if (!cursor || !*cursor || !value || **cursor < '0' || **cursor > '9') return false;
+    uint64_t parsed = 0;
+    const char *p = *cursor;
+    while (*p >= '0' && *p <= '9') {
+        uint64_t digit = (uint64_t)(*p - '0');
+        if (parsed > maximum / 10 ||
+            (parsed == maximum / 10 && digit > maximum % 10)) return false;
+        parsed = parsed * 10 + digit;
+        ++p;
+    }
+    *cursor = p;
+    *value = parsed;
+    return true;
+}
+
+static bool detector_forensic_optional_u16(const char **cursor, uint16_t maximum,
+                                           bool minimum_one, bool *known,
+                                           uint16_t *value)
+{
+    if (!cursor || !*cursor || !known || !value) return false;
+    if (**cursor == '-' && ((*cursor)[1] == ' ' || (*cursor)[1] == '\0')) {
+        ++*cursor;
+        *known = false;
+        *value = 0;
+        return true;
+    }
+    uint64_t parsed = 0;
+    if (!detector_forensic_u64(cursor, maximum, &parsed) ||
+        (minimum_one && parsed == 0)) return false;
+    *known = true;
+    *value = (uint16_t)parsed;
+    return true;
+}
+
+static bool detector_forensic_optional_bit(const char **cursor, bool *known,
+                                           uint8_t *value)
+{
+    uint16_t parsed = 0;
+    if (!detector_forensic_optional_u16(cursor, 1, false, known, &parsed)) return false;
+    *value = (uint8_t)parsed;
+    return true;
+}
+
+static int detector_forensic_hex(char value)
+{
+    if (value >= '0' && value <= '9') return value - '0';
+    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+    return -1;
+}
+
+static bool detector_forensic_mac(const char **cursor, char output[18])
+{
+    if (!cursor || !*cursor || !output) return false;
+    const char *p = *cursor;
+    if (strlen(p) < 17) return false;
+    for (int octet = 0; octet < 6; ++octet) {
+        int high = detector_forensic_hex(p[0]);
+        int low = detector_forensic_hex(p[1]);
+        if (high < 0 || low < 0) return false;
+        static const char digits[] = "0123456789ABCDEF";
+        output[octet * 3] = digits[high];
+        output[octet * 3 + 1] = digits[low];
+        if (octet < 5) {
+            if (p[2] != ':') return false;
+            output[octet * 3 + 2] = ':';
+            p += 3;
+        } else {
+            p += 2;
+        }
+    }
+    if (*p != ' ' && *p != '\0') return false;
+    output[17] = '\0';
+    *cursor = p;
+    return true;
+}
+
+static bool detector_forensic_rssi(const char **cursor, bool *known, int16_t *value)
+{
+    if (!cursor || !*cursor || !known || !value) return false;
+    if ((*cursor)[0] == '-' && ((*cursor)[1] == ' ' || (*cursor)[1] == '\0')) {
+        ++*cursor;
+        *known = false;
+        *value = 0;
+        return true;
+    }
+    bool negative = **cursor == '-';
+    if (negative) ++*cursor;
+    uint64_t parsed = 0;
+    if (!detector_forensic_u64(cursor, negative ? 127 : 0, &parsed) ||
+        (negative && parsed == 0)) return false;
+    *known = true;
+    *value = (int16_t)(negative ? -(int)parsed : 0);
+    return true;
+}
+
+static bool detector_forensic_fc(const char **cursor, bool *known, uint16_t *value)
+{
+    if (!cursor || !*cursor || !known || !value) return false;
+    if ((*cursor)[0] == '-' && ((*cursor)[1] == ' ' || (*cursor)[1] == '\0')) {
+        ++*cursor;
+        *known = false;
+        *value = 0;
+        return true;
+    }
+    if (strlen(*cursor) < 6 || (*cursor)[0] != '0' || (*cursor)[1] != 'x')
+        return false;
+    uint16_t parsed = 0;
+    for (int i = 0; i < 4; ++i) {
+        int digit = detector_forensic_hex((*cursor)[2 + i]);
+        if (digit < 0) return false;
+        parsed = (uint16_t)((parsed << 4) | (uint16_t)digit);
+    }
+    if ((*cursor)[6] != ' ' && (*cursor)[6] != '\0') return false;
+    *cursor += 6;
+    *known = true;
+    *value = parsed;
+    return true;
+}
+
+static bool detector_forensic_parse_line(const char *line,
+                                         detector_forensic_row_t *row)
+{
+    if (!line || !row) return false;
+    size_t length = 0;
+    while (length < DETECTOR_FORENSIC_MAX_LINE && line[length]) ++length;
+    if (length == 0 || length >= DETECTOR_FORENSIC_MAX_LINE) return false;
+    const char *p = detector_watch_status_payload(line);
+    const char *prefix = "[DEAUTH_FORENSIC/1] ";
+    if (strncmp(p, prefix, strlen(prefix)) != 0) return false;
+    p += strlen(prefix);
+    detector_forensic_row_t parsed = {0};
+    if (!detector_forensic_literal(&p, "FRAME=")) return false;
+    if (!strncmp(p, "deauth", 6) && p[6] == ' ') {
+        parsed.frame = DETECTOR_FORENSIC_DEAUTH;
+        p += 6;
+    } else if (!strncmp(p, "disassoc", 8) && p[8] == ' ') {
+        parsed.frame = DETECTOR_FORENSIC_DISASSOC;
+        p += 8;
+    } else return false;
+    if (!detector_forensic_literal(&p, " CH=") ||
+        !detector_forensic_optional_u16(&p, 233, true,
+                                       &parsed.channel_known, &parsed.channel) ||
+        !detector_forensic_literal(&p, " BSSID=") ||
+        !detector_forensic_mac(&p, parsed.bssid) ||
+        !detector_forensic_literal(&p, " TX=") ||
+        !detector_forensic_mac(&p, parsed.tx) ||
+        !detector_forensic_literal(&p, " DA=") ||
+        !detector_forensic_mac(&p, parsed.da) ||
+        !detector_forensic_literal(&p, " RSSI=") ||
+        !detector_forensic_rssi(&p, &parsed.rssi_known, &parsed.rssi) ||
+        !detector_forensic_literal(&p, " REASON=") ||
+        !detector_forensic_optional_u16(&p, UINT16_MAX, false,
+                                       &parsed.reason_known, &parsed.reason) ||
+        !detector_forensic_literal(&p, " SEQ=") ||
+        !detector_forensic_optional_u16(&p, 4095, false,
+                                       &parsed.seq_known, &parsed.seq) ||
+        !detector_forensic_literal(&p, " RETRY=") ||
+        !detector_forensic_optional_bit(&p, &parsed.retry_known, &parsed.retry) ||
+        !detector_forensic_literal(&p, " PROTECTED=") ||
+        !detector_forensic_optional_bit(&p, &parsed.protected_known,
+                                        &parsed.protected_value) ||
+        !detector_forensic_literal(&p, " FC=") ||
+        !detector_forensic_fc(&p, &parsed.fc_known, &parsed.fc) ||
+        !detector_forensic_literal(&p, " TS_US=") ||
+        !detector_forensic_u64(&p, UINT64_MAX, &parsed.ts_us) || *p != '\0')
+        return false;
+    *row = parsed;
+    return true;
+}
+
+static bool detector_forensic_is_candidate_line(const char *line)
+{
+    if (!line) return false;
+    const char *p = detector_watch_status_payload(line);
+    return strncmp(p, "[DEAUTH_FORENSIC/1] ",
+                   sizeof("[DEAUTH_FORENSIC/1] ") - 1) == 0;
+}
+// Detector forensic logic end
 
 // BT device storage
 #define BT_MAX_DEVICES 50
@@ -764,6 +2600,7 @@ typedef struct {
     int selected_count;
     bool scan_in_progress;
     bool scan_last_timed_out;
+    bool scan_radio_busy;
     bool observer_attack_override_active;
     bool observer_attack_return_to_observer;
     bool observer_station_return_to_network;
@@ -1252,13 +3089,79 @@ typedef struct {
     // =====================================================================
     lv_obj_t *deauth_detector_page;
     lv_obj_t *deauth_detector_table;
+    lv_obj_t *deauth_detector_count_label;
+    lv_obj_t *deauth_detector_storage_label;
+    lv_obj_t *deauth_detector_save_btn;
+    lv_obj_t *deauth_detector_clear_btn;
     lv_obj_t *deauth_detector_start_btn;
     lv_obj_t *deauth_detector_stop_btn;
+    lv_obj_t *deauth_detector_status_label;
+    lv_obj_t *deauth_detector_watch_label;
+    lv_obj_t *deauth_detector_scan_btn;
+    lv_obj_t *deauth_detector_network_list;
+    lv_obj_t *deauth_detector_picker_overlay;
+    lv_obj_t *deauth_detector_picker_popup;
+    lv_obj_t *deauth_detector_picker_status;
+    lv_obj_t *deauth_detector_picker_count;
+    lv_obj_t *deauth_detector_picker_done_btn;
+    lv_obj_t *deauth_detector_picker_rescan_btn;
+    lv_obj_t *deauth_detector_all_btn;
+    lv_obj_t *deauth_detector_selected_btn;
+    lv_obj_t *deauth_detector_trace_checkbox;
+    lv_obj_t *deauth_detector_defence_checkbox;
+    lv_obj_t *deauth_detector_pmkid_checkbox;
+    lv_obj_t *deauth_detector_pmkid_overlay;
+    lv_obj_t *deauth_forensic_summary_label;
+    lv_obj_t *deauth_forensic_evidence_overlay;
+    lv_obj_t *deauth_forensic_evidence_list;
+    lv_obj_t *deauth_forensic_bssid_dropdown;
+    lv_obj_t *deauth_forensic_da_dropdown;
+    lv_obj_t *deauth_forensic_reason_dropdown;
+    lv_obj_t *deauth_forensic_frame_dropdown;
 
     deauth_entry_t *deauth_entries;  // PSRAM
+    detector_forensic_row_t *deauth_forensic_rows;  // PSRAM
+    detector_forensic_session_t deauth_forensic;
     int deauth_entry_count;
+    uint64_t deauth_total_deauth;
+    uint64_t deauth_total_csa;
+    bool deauth_detector_export_active;
+    bool deauth_detector_storage_error;
+    char deauth_detector_storage_message[180];
     volatile bool deauth_detector_running;
+    volatile bool deauth_detector_task_active;
+    volatile bool deauth_detector_scan_active;
+    bool deauth_detector_selected_mode;
+    bool deauth_detector_trace_enabled;
+    bool deauth_detector_defence_enabled;
+    bool deauth_detector_pmkid_enabled;
+    bool deauth_detector_stop_requested;
+    bool deauth_detector_scan_sent;
+    bool deauth_detector_start_sent;
+    bool deauth_detector_console_claimed;
+    bool deauth_detector_ui_dirty;
+    volatile bool deauth_detector_link_lost;
+    int deauth_detector_bound_tab; // tab_id_t is declared after tab_context_t
+    uart_port_t deauth_detector_bound_port;
+    uint32_t deauth_detector_bound_link_generation;
+    uint32_t deauth_detector_command_generation;
+    int64_t deauth_forensic_started_local_us;
+    int64_t deauth_forensic_ended_local_us;
+    char deauth_forensic_filter_bssid[18];
+    char deauth_forensic_filter_da[18];
+    int deauth_forensic_filter_reason;
+    bool deauth_forensic_filter_reason_unknown;
+    int deauth_forensic_filter_frame;
+    char deauth_detector_command[320];
+    char deauth_detector_line[512];
+    int deauth_detector_line_pos;
+    bool deauth_detector_line_overflow;
+    int64_t deauth_detector_phase_started_us;
+    int64_t deauth_detector_watch_started_us;
+    int64_t deauth_detector_last_ui_us;
+    detector_watch_session_t detector_watch;
     TaskHandle_t deauth_detector_task;
+    TaskHandle_t deauth_detector_scan_task;
 
     // =====================================================================
     // BLUETOOTH - Menu and sub-pages
@@ -1430,6 +3333,9 @@ typedef struct {
     char janos_app_build[80];
     bool janos_version_mismatch;
     bool janos_board_ready;
+    bool janos_wps_status_known;
+    bool janos_wps_active;
+    char janos_wps_phase[16];
 
     // JanOS RF (Sub-GHz) firmware version - "" when not detected.
     // Captured from "JanOS RF version: X.Y.Z" line printed by JanOS at boot.
@@ -2199,6 +4105,9 @@ static bool mbus_detected = false;
 
 // SD card presence on Tab5 itself (checked via /sdcard mount point)
 static bool internal_sd_present = false;
+// Serializes the Tab5 SD mount probe with detector CSV export. Physical card
+// removal can still interrupt a write and is reported by the writer.
+static atomic_flag detector_sd_export_probe_lock = ATOMIC_FLAG_INIT;
 // Background poller that keeps internal_sd_present live (insert/remove) since
 // the SD slot has no card-detect line wired.
 static TaskHandle_t sd_monitor_task_handle = NULL;
@@ -2219,6 +4128,8 @@ static volatile bool board_probe_in_progress = false;
 static TaskHandle_t crack_transport_owner[3] = {NULL, NULL, NULL};
 static portMUX_TYPE crack_transport_owner_mux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t transport_console_mutex[3];
+// Every JanOS scan invalidates detector indices on that same byte stream.
+static atomic_uint detector_scan_epoch[3];
 
 /* Reservation covers worker startup as well as active WFA traffic. Let an
  * incumbent mutex holder finish before the analyzer acquires the stream. */
@@ -2550,6 +4461,24 @@ static void init_tab_context(tab_context_t *ctx) {
             ESP_LOGE(TAG, "Failed to allocate deauth_entries in PSRAM");
         }
     }
+    if (!ctx->deauth_forensic_rows) {
+        ctx->deauth_forensic_rows = heap_caps_calloc(
+            DETECTOR_FORENSIC_CAPACITY, sizeof(detector_forensic_row_t),
+            MALLOC_CAP_SPIRAM);
+        if (!ctx->deauth_forensic_rows) {
+            ESP_LOGE(TAG, "Failed to allocate detector forensic rows in PSRAM");
+        }
+    }
+    detector_forensic_reset(&ctx->deauth_forensic, ctx->deauth_forensic_rows,
+                            DETECTOR_FORENSIC_CAPACITY);
+    if (!ctx->detector_watch.networks) {
+        ctx->detector_watch.networks = heap_caps_calloc(
+            DETECTOR_WATCH_MAX, sizeof(detector_watch_network_t), MALLOC_CAP_SPIRAM);
+        if (!ctx->detector_watch.networks) {
+            ESP_LOGE(TAG, "Failed to allocate detector watch networks in PSRAM");
+        }
+    }
+    detector_watch_reset(&ctx->detector_watch);
 
     // BT devices
     if (!ctx->bt_devices) {
@@ -3022,16 +4951,6 @@ static const char *default_portal_html =
     "</div>"
     "</body></html>";
 
-// Deauth Detector (global legacy - type defined earlier)
-static deauth_entry_t deauth_entries[DEAUTH_DETECTOR_MAX_ENTRIES];
-static int deauth_entry_count = 0;
-static lv_obj_t *deauth_detector_page = NULL;
-static lv_obj_t *deauth_table = NULL;
-static lv_obj_t *deauth_start_btn = NULL;
-static lv_obj_t *deauth_stop_btn = NULL;
-static volatile bool deauth_detector_running = false;
-static TaskHandle_t deauth_detector_task_handle = NULL;
-
 // Bluetooth menu
 static lv_obj_t *bt_menu_page = NULL;
 static lv_obj_t *bt_airtag_page = NULL;
@@ -3132,6 +5051,12 @@ static void attack_tile_event_cb(lv_event_t *e);
 static void observer_attack_tile_event_cb(lv_event_t *e);
 static void observer_station_attack_tile_event_cb(lv_event_t *e);
 static void create_attack_action_bar(lv_obj_t *parent, lv_event_cb_t callback, lv_event_cb_t karma_callback);
+static bool wa_host_claim(int tab);
+static void wa_host_release(int tab);
+static void wa_host_flush(int tab);
+static bool janos_version_has_confirmed_wps_stop(tab_id_t tab);
+static bool janos_scan_line_is_busy(const char *line);
+static bool janos_console_occupied(tab_id_t tab);
 static void create_status_bar(void);
 static void header_settings_click_cb(lv_event_t *e);
 static void switch_to_internal_settings_page(void);
@@ -3337,6 +5262,9 @@ static void save_dark_mode_to_nvs(bool enabled);
 static void load_dashboard_from_nvs(void);
 static void refresh_theme_visuals(bool reopen_internal_settings);
 static void detect_boards(void);
+static bool check_wps_status_for_tab(tab_id_t tab);
+static void check_all_wps_statuses(void);
+static void show_wps_active_popup(void);
 static bool check_sd_card_for_tab(tab_id_t tab);
 static void check_all_sd_cards(void);
 static void sd_monitor_task(void *arg);
@@ -3556,8 +5484,24 @@ static void show_deauth_detector_page(void);
 static void deauth_detector_back_btn_event_cb(lv_event_t *e);
 static void deauth_detector_start_cb(lv_event_t *e);
 static void deauth_detector_stop_cb(lv_event_t *e);
+static void deauth_detector_defence_cb(lv_event_t *e);
+static void deauth_detector_pmkid_cb(lv_event_t *e);
+static void deauth_forensic_open_cb(lv_event_t *e);
+static void deauth_forensic_filter_cb(lv_event_t *e);
+static void deauth_forensic_close_cb(lv_event_t *e);
+static void deauth_forensic_refresh_filter_options(tab_context_t *ctx);
+static void deauth_detector_all_cb(lv_event_t *e);
+static void deauth_detector_selected_cb(lv_event_t *e);
+static void deauth_detector_scan_cb(lv_event_t *e);
+static void deauth_detector_network_cb(lv_event_t *e);
+static void deauth_detector_picker_done_cb(lv_event_t *e);
+static void deauth_detector_picker_cancel_cb(lv_event_t *e);
+static void deauth_detector_scan_task(void *arg);
+static void deauth_detector_scan_poll(tab_context_t *ctx);
+static void deauth_detector_poll(tab_context_t *ctx);
+static void deauth_detector_disconnect_ui(void *user_data);
 static void deauth_detector_task(void *arg);
-static void update_deauth_table(void);
+static void update_deauth_table(tab_context_t *ctx);
 static void show_bluetooth_menu_page(void);
 static void bt_menu_tile_event_cb(lv_event_t *e);
 static void bt_menu_back_btn_event_cb(lv_event_t *e);
@@ -5252,8 +7196,10 @@ static __attribute__((unused)) void board_redetect_cb(void *user_data)
 
     board_probe_in_progress = true;
     detect_boards();
+    check_all_versions();
+    check_all_wps_statuses();
 
-    // One SD probe only, and only after the board answered ping.
+    // Probe the other capabilities after learning whether WPS owns the radio.
     check_all_sd_cards();
 
     // Re-probe Sub-GHz and NFC so the home tiles reflect the new state.
@@ -5279,6 +7225,7 @@ static __attribute__((unused)) void board_redetect_cb(void *user_data)
         ESP_LOGI(TAG, "Redetect: calling reload_gui_for_detection + show_main_tiles");
         reload_gui_for_detection();
         show_main_tiles();
+        show_wps_active_popup();
     } else if (changed) {
         ESP_LOGW(TAG, "Redetect: changed but conditions not met for reload");
     }
@@ -5375,6 +7322,11 @@ static void usb_cdc_disconnect_cb(usbh_cdc_handle_t cdc_handle, void *user_data)
         alert_chime_play(ALERT_TONE_WARN);
     }
     usb_cdc_connected = false;
+    if (usb_ctx.detector_watch.scan_complete || usb_ctx.deauth_detector_scan_active ||
+        usb_ctx.deauth_detector_task_active) {
+        usb_ctx.deauth_detector_link_lost = true;
+        if (lvgl_ready) lv_async_call(deauth_detector_disconnect_ui, &usb_ctx);
+    }
     usb_vcp_config_done = false;
     usb_transport_ready = false;
     usb_transport_warned = false;
@@ -5664,21 +7616,7 @@ static int usb_transport_read(void *data, size_t len, TickType_t ticks_to_wait)
         }
         return 0;
     }
-    if (read_len > 0) {
-        // Log raw bytes received from USB (hex + ASCII for debugging)
-        char hex_buf[128];
-        char ascii_buf[64];
-        size_t log_len = read_len > 32 ? 32 : read_len;  // Limit to 32 bytes in log
-        for (size_t i = 0; i < log_len; i++) {
-            uint8_t b = ((uint8_t*)data)[i];
-            snprintf(hex_buf + i*3, 4, "%02X ", b);
-            ascii_buf[i] = (b >= 32 && b < 127) ? (char)b : '.';
-        }
-        hex_buf[log_len * 3] = '\0';
-        ascii_buf[log_len] = '\0';
-        ESP_LOGD(TAG, "[USB] Read %zu bytes: [%s] \"%s\"%s",
-                 read_len, hex_buf, ascii_buf, read_len > 32 ? "..." : "");
-    }
+    /* UART responses may contain one-shot secrets; never log payload bytes. */
     return (int)read_len;
 }
 
@@ -6038,10 +7976,15 @@ static int transport_write_bytes_tab(tab_id_t tab, uart_port_t port, const char 
     if (tab >= TAB_GROVE && tab <= TAB_MBUS &&
         crack_transport_owner[tab] != NULL &&
         crack_transport_owner[tab] != xTaskGetCurrentTaskHandle()) return 0;
-    if (port == UART_NUM && tab == TAB_USB) {
-        return usb_transport_write(data, len);
+    int written = (port == UART_NUM && tab == TAB_USB)
+                      ? usb_transport_write(data, len)
+                      : uart_write_bytes(port, data, len);
+    if (written == (int)len && tab >= TAB_GROVE && tab <= TAB_MBUS &&
+        len >= 13 && !memcmp(data, "scan_networks", 13) &&
+        (len == 13 || data[13] == '\r' || data[13] == '\n')) {
+        atomic_fetch_add(&detector_scan_epoch[(size_t)tab], 1);
     }
-    return uart_write_bytes(port, data, len);
+    return written;
 }
 
 static int transport_read_bytes_tab(tab_id_t tab, uart_port_t port, void *data, size_t len, TickType_t ticks_to_wait)
@@ -6748,9 +8691,16 @@ static void wifi_scan_task(void *arg)
     uart_port_t uart_port = uart_port_for_tab(scan_tab);
 
     ESP_LOGI(TAG, "[%s] Using transport on port %d for scan", uart_name, uart_port);
+    bool scan_busy = janos_console_occupied(scan_tab);
+    if (!scan_busy) {
+        (void)check_wps_status_for_tab(scan_tab);
+        scan_busy = janos_console_occupied(scan_tab) || ctx->janos_wps_active;
+    }
 
     // Flush buffer before scan
-    if (scan_tab == TAB_USB && usb_cdc_handle) {
+    if (scan_busy) {
+        ESP_LOGW(TAG, "[%s] Radio or console owned; scan not sent", uart_name);
+    } else if (scan_tab == TAB_USB && usb_cdc_handle) {
         usbh_cdc_flush_rx_buffer(usb_cdc_handle);
         ESP_LOGI(TAG, "[USB] Flushed RX buffer before scan");
     } else {
@@ -6758,9 +8708,11 @@ static void wifi_scan_task(void *arg)
     }
 
     // Send scan command to the correct transport
-    log_memory_stats("TX-scan");
-    transport_write_bytes_tab(scan_tab, uart_port, "scan_networks\r\n", 15);
-    ESP_LOGI(TAG, "[%s] Sent command: scan_networks", tab_transport_name(scan_tab));
+    if (!scan_busy) {
+        log_memory_stats("TX-scan");
+        transport_write_bytes_tab(scan_tab, uart_port, "scan_networks\r\n", 15);
+        ESP_LOGI(TAG, "[%s] Sent command: scan_networks", tab_transport_name(scan_tab));
+    }
 
     // Buffer for receiving data
     static char rx_buffer[UART_BUF_SIZE];
@@ -6771,7 +8723,8 @@ static void wifi_scan_task(void *arg)
     TickType_t start_time = xTaskGetTickCount();
     TickType_t timeout_ticks = pdMS_TO_TICKS(UART_RX_TIMEOUT);
 
-    while (!scan_complete && (xTaskGetTickCount() - start_time) < timeout_ticks) {
+    while (!scan_complete && !scan_busy &&
+           (xTaskGetTickCount() - start_time) < timeout_ticks) {
         int len = transport_read_bytes_tab(scan_tab, uart_port, rx_buffer, UART_BUF_SIZE - 1, pdMS_TO_TICKS(100));
 
         if (len > 0) {
@@ -6791,6 +8744,11 @@ static void wifi_scan_task(void *arg)
                         if (strstr(line_buffer, "Scan results printed") != NULL) {
                             scan_complete = true;
                             ESP_LOGI(TAG, "Scan complete marker received");
+                            break;
+                        }
+                        if (janos_scan_line_is_busy(line_buffer)) {
+                            scan_busy = true;
+                            ESP_LOGW(TAG, "[%s] Scan refused: %s", uart_name, line_buffer);
                             break;
                         }
 
@@ -6815,7 +8773,13 @@ static void wifi_scan_task(void *arg)
     }
 
     if (!scan_complete) {
-        ESP_LOGW(TAG, "[%s] Scan timed out", uart_name);
+        // Rows received without this scan's completion marker are provisional.
+        // A WPS-owned radio may refuse the command while JanOS still holds old
+        // scan data, so never publish partial or stale rows as a fresh scan.
+        ctx->network_count = 0;
+        memset(ctx->networks, 0, sizeof(wifi_network_t) * MAX_NETWORKS);
+        ESP_LOGW(TAG, "[%s] Scan %s", uart_name,
+                 scan_busy ? "refused by busy radio" : "timed out");
     }
 
     log_memory_stats("RX-scan");
@@ -6835,6 +8799,8 @@ static void wifi_scan_task(void *arg)
     if (ctx->scan_status_label) {
         if (scan_complete) {
             lv_label_set_text_fmt(ctx->scan_status_label, "Found %d networks", ctx->network_count);
+        } else if (scan_busy) {
+            lv_label_set_text(ctx->scan_status_label, "Radio busy - scan not started");
         } else {
             lv_label_set_text(ctx->scan_status_label, "Scan timed out");
         }
@@ -6979,6 +8945,7 @@ static void wifi_scan_task(void *arg)
 
     ctx->scan_in_progress = false;
     ctx->scan_last_timed_out = !scan_complete;
+    ctx->scan_radio_busy = scan_busy;
     scan_filter_apply_view(ctx);
     ESP_LOGI(TAG, "[%s] Stored %d scan results in tab %d context",
              uart_name, ctx->network_count, scan_tab);
@@ -7387,8 +9354,9 @@ static void boot_detect_run_probes(void)
 {
     board_probe_in_progress = true;
     detect_boards();
-    check_all_sd_cards();
     check_all_versions();
+    check_all_wps_statuses();
+    check_all_sd_cards();
     check_all_subghz_status();
     check_all_nfc();
     board_probe_in_progress = false;
@@ -7423,6 +9391,9 @@ static void boot_detection_done_async(void *user_data)
                  usb_detected ? " USB" : "");
         intro_log_push(intro_link_buf);
     }
+    if (grove_ctx.janos_wps_active || usb_ctx.janos_wps_active ||
+        mbus_ctx.janos_wps_active)
+        intro_log_push("> WPS SESSION STILL ACTIVE ON MONSTER");
     intro_log_push("> SYSTEM READY");
 
     // Build the real UI *behind* the still-visible splash so the fade reveals it.
@@ -7433,6 +9404,7 @@ static void boot_detection_done_async(void *user_data)
         ESP_LOGI(TAG, "Board(s) detected - showing main tiles");
         show_main_tiles();
         show_version_mismatch_popup();
+        show_wps_active_popup();
     }
     if (splash_screen) lv_obj_move_foreground(splash_screen);
 
@@ -7940,6 +9912,7 @@ static void scan_btn_click_cb(lv_event_t *e)
 
     ctx->scan_in_progress = true;
     ctx->scan_last_timed_out = false;
+    ctx->scan_radio_busy = false;
 
     // Clear previous selections (rescan = fresh selection)
     ctx->selected_count = 0;
@@ -8053,12 +10026,16 @@ static void scan_filter_apply_view(tab_context_t *ctx)
     }
 
     if (ctx->scan_status_label && !ctx->scan_in_progress) {
-        char status[160];
-        scan_filter_format_status(status, sizeof(status), count, shown,
-                                  ctx->selected_count, hidden_selected,
-                                  scan_filter_active_group_count(&ctx->scan_filter) > 0,
-                                  ctx->scan_last_timed_out);
-        lv_label_set_text(ctx->scan_status_label, status);
+        if (ctx->scan_radio_busy) {
+            lv_label_set_text(ctx->scan_status_label, "Radio busy - scan not started");
+        } else {
+            char status[160];
+            scan_filter_format_status(status, sizeof(status), count, shown,
+                                      ctx->selected_count, hidden_selected,
+                                      scan_filter_active_group_count(&ctx->scan_filter) > 0,
+                                      ctx->scan_last_timed_out);
+            lv_label_set_text(ctx->scan_status_label, status);
+        }
     }
     scan_filter_update_button(ctx);
 }
@@ -8560,8 +10537,11 @@ static void create_attack_action_bar(lv_obj_t *parent, lv_event_cb_t callback, l
         const char   *action;
     } bar_tile_t;
 
-    bar_tile_t tiles[11];
+    bar_tile_t tiles[12];
     int count = 0;
+    tab_context_t *bar_ctx = get_current_ctx();
+    const bool scan_actions = bar_ctx && parent == bar_ctx->scan_page &&
+                              callback == attack_tile_event_cb;
 
     if (enable_red_team) {
         tiles[count++] = (bar_tile_t){ LV_SYMBOL_CHARGE,   "Deauth",       COLOR_MATERIAL_RED,    callback, "Deauth" };
@@ -8584,6 +10564,10 @@ static void create_attack_action_bar(lv_obj_t *parent, lv_event_cb_t callback, l
         // Last in the strip and the only magenta tile, so it still reads as the
         // loud one without costing a row of its own.
         tiles[count++] = (bar_tile_t){ LV_SYMBOL_LOOP, "Rogue GITM", COLOR_LAB5_MAGENTA, callback, "Rogue GITM" };
+        if (scan_actions) {
+            tiles[count++] = (bar_tile_t){ LV_SYMBOL_WIFI, "Pixie Dust",
+                                           COLOR_MATERIAL_AMBER, callback, "Pixie Dust" };
+        }
     } else {
         // Non-red-team: ARP + Nmap (+ Karma if requested)
         tiles[count++] = (bar_tile_t){ LV_SYMBOL_SHUFFLE, "ARP",  COLOR_MATERIAL_PURPLE, callback, "ARP Poison" };
@@ -10223,6 +12207,312 @@ static void hidden_ssid_wpasec_confirm_cb(const char *ssid)
     ctx->wpasec_selected_ssid[sizeof(ctx->wpasec_selected_ssid) - 1] = '\0';
 }
 
+/* Pixie owns one captured console for its whole lifetime. The worker only
+ * changes the pure session model; LVGL is touched by pixie_ui_tick. */
+typedef struct {
+    pixie_session_t model;
+    SemaphoreHandle_t mutex;
+    TaskHandle_t task;
+    lv_timer_t *timer;
+    lv_obj_t *overlay;
+    lv_obj_t *status_label;
+    lv_obj_t *secret_label;
+    lv_obj_t *retry_button;
+    lv_obj_t *retry_label;
+    lv_obj_t *back_label;
+    char ssid[33];
+    char secret_display[104];
+    bool active;
+    bool worker_done;
+} pixie_ui_session_t;
+
+static pixie_ui_session_t g_pixie;
+
+static uint64_t pixie_now_ms(void)
+{
+    return (uint64_t)(esp_timer_get_time() / 1000);
+}
+
+static bool pixie_write_line(const pixie_outgoing_t *out)
+{
+    char framed[48];
+    int size = snprintf(framed, sizeof(framed), "%s\r\n", out->text);
+    if (size <= 0 || size >= (int)sizeof(framed)) return false;
+    size_t sent = 0;
+    while (sent < (size_t)size) {
+        int written = transport_write_bytes_tab((tab_id_t)out->tab,
+                                                (uart_port_t)out->port,
+                                                framed + sent,
+                                                (size_t)size - sent);
+        if (written <= 0) return false;
+        sent += (size_t)written;
+    }
+    return true;
+}
+
+static void pixie_uart_task(void *arg)
+{
+    pixie_ui_session_t *ui = arg;
+    const tab_id_t tab = (tab_id_t)ui->model.tab;
+    const uart_port_t port = (uart_port_t)ui->model.port;
+    if (!wa_host_claim((int)tab)) {
+        xSemaphoreTake(ui->mutex, portMAX_DELAY);
+        ui->model.start_queued = false;
+        ui->model.start_refused = true;
+        ui->model.phase = PIXIE_ERROR;
+        snprintf(ui->model.stage, sizeof(ui->model.stage), "Console busy");
+        snprintf(ui->model.result, sizeof(ui->model.result),
+                 "Finish the scan or other UART reader first");
+        ui->worker_done = true;
+        ui->task = NULL;
+        xSemaphoreGive(ui->mutex);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    wa_host_flush((int)tab);
+    char bytes[192];
+    while (true) {
+        pixie_outgoing_t outgoing = {0};
+        xSemaphoreTake(ui->mutex, portMAX_DELAY);
+        pixie_command_t kind = pixie_session_take_command(&ui->model,
+                                                           &outgoing,
+                                                           pixie_now_ms());
+        bool close = ui->model.close_ready;
+        xSemaphoreGive(ui->mutex);
+        if (kind != PIXIE_CMD_NONE) {
+            bool complete = pixie_write_line(&outgoing);
+            xSemaphoreTake(ui->mutex, portMAX_DELAY);
+            pixie_session_write_result(&ui->model, kind, complete,
+                                       pixie_now_ms());
+            xSemaphoreGive(ui->mutex);
+        }
+        if (close) break;
+
+        int received = transport_read_bytes_tab(tab, port, bytes,
+                                                 sizeof(bytes),
+                                                 pdMS_TO_TICKS(50));
+        if (received > 0) {
+            /* Never log raw lines: secret reveal carries PIN and network key. */
+            xSemaphoreTake(ui->mutex, portMAX_DELAY);
+            pixie_session_feed(&ui->model, bytes, (size_t)received,
+                               pixie_now_ms());
+            xSemaphoreGive(ui->mutex);
+        }
+    }
+
+    wa_host_release((int)tab);
+    xSemaphoreTake(ui->mutex, portMAX_DELAY);
+    ui->worker_done = true;
+    ui->task = NULL;
+    xSemaphoreGive(ui->mutex);
+    vTaskDelete(NULL);
+}
+
+static void pixie_close_ui(void)
+{
+    if (g_pixie.timer) {
+        lv_timer_del(g_pixie.timer);
+        g_pixie.timer = NULL;
+    }
+    if (g_pixie.secret_label)
+        lv_label_set_text_static(g_pixie.secret_label, "");
+    if (g_pixie.overlay) lv_obj_del(g_pixie.overlay);
+    volatile unsigned char *secret = (volatile unsigned char *)g_pixie.secret_display;
+    for (size_t i = 0; i < sizeof(g_pixie.secret_display); i++) secret[i] = 0;
+    g_pixie.overlay = NULL;
+    g_pixie.status_label = NULL;
+    g_pixie.secret_label = NULL;
+    g_pixie.retry_button = NULL;
+    g_pixie.retry_label = NULL;
+    g_pixie.back_label = NULL;
+    pixie_session_clear_secret(&g_pixie.model);
+    if (g_pixie.mutex) {
+        vSemaphoreDelete(g_pixie.mutex);
+        g_pixie.mutex = NULL;
+    }
+    g_pixie.active = false;
+}
+
+static void pixie_ui_tick(lv_timer_t *timer)
+{
+    (void)timer;
+    if (!g_pixie.active || !g_pixie.mutex) return;
+    char stage[sizeof(g_pixie.model.stage)];
+    char result[sizeof(g_pixie.model.result)];
+    char pin[sizeof(g_pixie.model.pin)];
+    char key[sizeof(g_pixie.model.network_key)];
+    bool has_secret, accepted, refused, close_ready, worker_done, stop_confirmed;
+    pixie_phase_t phase;
+    xSemaphoreTake(g_pixie.mutex, portMAX_DELAY);
+    snprintf(stage, sizeof(stage), "%s", g_pixie.model.stage);
+    snprintf(result, sizeof(result), "%s", g_pixie.model.result);
+    snprintf(pin, sizeof(pin), "%s", g_pixie.model.pin);
+    snprintf(key, sizeof(key), "%s", g_pixie.model.network_key);
+    has_secret = g_pixie.model.has_secret;
+    accepted = g_pixie.model.accepted;
+    refused = g_pixie.model.start_refused;
+    close_ready = g_pixie.model.close_ready;
+    stop_confirmed = g_pixie.model.stop_confirmed;
+    worker_done = g_pixie.worker_done;
+    phase = g_pixie.model.phase;
+    xSemaphoreGive(g_pixie.mutex);
+
+    if (close_ready && worker_done) {
+        pixie_close_ui();
+    } else {
+        lv_label_set_text_fmt(g_pixie.status_label, "%s\n%s", stage, result);
+        if (has_secret) {
+            snprintf(g_pixie.secret_display, sizeof(g_pixie.secret_display),
+                     "PIN: %s\nKey: %s", pin, key);
+            lv_label_set_text_static(g_pixie.secret_label, g_pixie.secret_display);
+        }
+        bool retry = phase == PIXIE_UNKNOWN || phase == PIXIE_ERROR ||
+                     phase == PIXIE_QUARANTINED;
+        if (retry) {
+            lv_obj_clear_flag(g_pixie.retry_button, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(g_pixie.retry_label,
+                              stop_confirmed ? "Retry secret reveal" :
+                              (accepted ? "Check status / retry stop" : "Force WPS stop"));
+        } else {
+            lv_obj_add_flag(g_pixie.retry_button, LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_label_set_text(g_pixie.back_label,
+                          refused ? "Back" : "ESC / Stop and back");
+    }
+    /* The snapshots are short-lived and must never reach a log sink. */
+    memset(pin, 0, sizeof(pin));
+    memset(key, 0, sizeof(key));
+}
+
+static void pixie_back_cb(lv_event_t *event)
+{
+    (void)event;
+    if (!g_pixie.active || !g_pixie.mutex) return;
+    xSemaphoreTake(g_pixie.mutex, portMAX_DELAY);
+    pixie_session_request_exit(&g_pixie.model, pixie_now_ms());
+    xSemaphoreGive(g_pixie.mutex);
+}
+
+static void pixie_retry_cb(lv_event_t *event)
+{
+    (void)event;
+    if (!g_pixie.active || !g_pixie.mutex) return;
+    xSemaphoreTake(g_pixie.mutex, portMAX_DELAY);
+    pixie_session_request_retry(&g_pixie.model, pixie_now_ms());
+    xSemaphoreGive(g_pixie.mutex);
+}
+
+static void show_pixie_page(tab_context_t *ctx, const wifi_network_t *network)
+{
+    if (!ctx || !network || g_pixie.active) return;
+    const tab_id_t tab = tab_id_for_ctx(ctx);
+    const uart_port_t port = uart_port_for_tab(tab);
+    lv_obj_t *container = get_container_for_tab(tab);
+    if (!container) return;
+
+    if (!janos_version_has_confirmed_wps_stop(tab)) {
+        if (ctx->scan_status_label)
+            lv_label_set_text(ctx->scan_status_label,
+                              "Pixie Dust requires JanOS 1.7.7+ for confirmed stop");
+        return;
+    }
+
+    memset(&g_pixie, 0, sizeof(g_pixie));
+    if (!pixie_session_init(&g_pixie.model, (int)tab, (int)port,
+                            network->bssid,
+                            janos_version_has_confirmed_wps_stop(tab))) {
+        if (ctx->scan_status_label)
+            lv_label_set_text(ctx->scan_status_label, "Invalid Pixie target BSSID");
+        return;
+    }
+    snprintf(g_pixie.ssid, sizeof(g_pixie.ssid), "%s",
+             network->ssid[0] ? network->ssid : "[Hidden]");
+    g_pixie.mutex = xSemaphoreCreateMutex();
+    if (!g_pixie.mutex) return;
+    g_pixie.active = true;
+
+    g_pixie.overlay = lv_obj_create(container);
+    lv_obj_set_size(g_pixie.overlay, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(g_pixie.overlay, ui_bg_color(), 0);
+    lv_obj_set_style_border_width(g_pixie.overlay, 0, 0);
+    lv_obj_set_style_pad_all(g_pixie.overlay, 14, 0);
+    lv_obj_set_flex_flow(g_pixie.overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(g_pixie.overlay, 12, 0);
+    lv_obj_clear_flag(g_pixie.overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(g_pixie.overlay);
+    lv_label_set_text(title, "Pixie Dust");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(title, COLOR_LAB5_MAGENTA, 0);
+
+    lv_obj_t *target = lv_label_create(g_pixie.overlay);
+    lv_label_set_text_fmt(target, "%s\n%s  |  %s", g_pixie.ssid,
+                          g_pixie.model.bssid, tab_transport_name(tab));
+    lv_obj_set_width(target, lv_pct(100));
+    lv_label_set_long_mode(target, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(target, ui_text_color(), 0);
+
+    lv_obj_t *version = lv_label_create(g_pixie.overlay);
+    lv_label_set_text(version, g_pixie.model.confirmed_stop_supported
+        ? "JanOS 1.7.7+: confirmed stop available"
+        : "JanOS version unknown/older: stop cannot be confirmed; update Monster");
+    lv_obj_set_width(version, lv_pct(100));
+    lv_label_set_long_mode(version, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(version,
+        g_pixie.model.confirmed_stop_supported ? COLOR_MATERIAL_GREEN : COLOR_MATERIAL_AMBER, 0);
+
+    g_pixie.status_label = lv_label_create(g_pixie.overlay);
+    lv_label_set_text(g_pixie.status_label, "Starting");
+    lv_obj_set_width(g_pixie.status_label, lv_pct(100));
+    lv_label_set_long_mode(g_pixie.status_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(g_pixie.status_label, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(g_pixie.status_label, ui_text_color(), 0);
+
+    g_pixie.secret_label = lv_label_create(g_pixie.overlay);
+    lv_label_set_text_static(g_pixie.secret_label, "");
+    lv_obj_set_width(g_pixie.secret_label, lv_pct(100));
+    lv_label_set_long_mode(g_pixie.secret_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(g_pixie.secret_label, COLOR_MATERIAL_GREEN, 0);
+
+    lv_obj_t *spacer = lv_obj_create(g_pixie.overlay);
+    lv_obj_set_width(spacer, 1);
+    lv_obj_set_flex_grow(spacer, 1);
+    lv_obj_set_style_bg_opa(spacer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(spacer, 0, 0);
+
+    g_pixie.retry_button = lv_btn_create(g_pixie.overlay);
+    lv_obj_set_size(g_pixie.retry_button, lv_pct(100), 48);
+    lv_obj_set_style_bg_color(g_pixie.retry_button, COLOR_MATERIAL_AMBER, 0);
+    lv_obj_add_event_cb(g_pixie.retry_button, pixie_retry_cb, LV_EVENT_CLICKED, NULL);
+    g_pixie.retry_label = lv_label_create(g_pixie.retry_button);
+    lv_label_set_text(g_pixie.retry_label, "Check status / retry stop");
+    lv_obj_center(g_pixie.retry_label);
+    lv_obj_add_flag(g_pixie.retry_button, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *back = lv_btn_create(g_pixie.overlay);
+    lv_obj_set_size(back, lv_pct(100), 48);
+    lv_obj_set_style_bg_color(back, COLOR_MATERIAL_RED, 0);
+    lv_obj_add_event_cb(back, pixie_back_cb, LV_EVENT_CLICKED, NULL);
+    app_keyboard_navigation_register_escape(back);
+    g_pixie.back_label = lv_label_create(back);
+    lv_label_set_text(g_pixie.back_label, "ESC / Stop and back");
+    lv_obj_center(g_pixie.back_label);
+
+    g_pixie.timer = lv_timer_create(pixie_ui_tick, 100, NULL);
+    if (xTaskCreate(pixie_uart_task, "pixie_uart_task", 8192,
+                    &g_pixie, 5, &g_pixie.task) != pdPASS) {
+        xSemaphoreTake(g_pixie.mutex, portMAX_DELAY);
+        g_pixie.model.start_queued = false;
+        g_pixie.model.start_refused = true;
+        g_pixie.model.phase = PIXIE_ERROR;
+        snprintf(g_pixie.model.result, sizeof(g_pixie.model.result),
+                 "Could not start UART session");
+        g_pixie.worker_done = true;
+        xSemaphoreGive(g_pixie.mutex);
+    }
+}
+
 static void handle_selected_attack(const char *attack_name)
 {
     if (!attack_name) return;
@@ -10240,7 +12530,31 @@ static void handle_selected_attack(const char *attack_name)
     scan_view_t v = get_scan_view(ctx);
 
     if (v.sel_count == 0) {
+        if (strcmp(attack_name, "Pixie Dust") == 0 && ctx->scan_status_label)
+            lv_label_set_text(ctx->scan_status_label,
+                              "Select exactly one AP for Pixie Dust");
         ESP_LOGW(TAG, "No networks selected for attack");
+        return;
+    }
+
+    if (strcmp(attack_name, "Pixie Dust") == 0) {
+        if (ctx->observer_attack_override_active ||
+            ctx->current_visible_page != ctx->scan_page ||
+            ctx->scan_in_progress || ctx->scan_last_timed_out ||
+            v.sel_count != 1 || !v.nets ||
+            v.sel_indices[0] < 0 || v.sel_indices[0] >= v.net_count) {
+            if (ctx->scan_status_label)
+                lv_label_set_text(ctx->scan_status_label,
+                                  "Select exactly one AP from a finished scan for Pixie Dust");
+            return;
+        }
+        if (g_pixie.active) {
+            if (ctx->scan_status_label)
+                lv_label_set_text(ctx->scan_status_label,
+                                  "A Pixie Dust session is already active");
+            return;
+        }
+        show_pixie_page(ctx, &v.nets[v.sel_indices[0]]);
         return;
     }
 
@@ -21415,15 +23729,23 @@ static void observer_start_task(void *arg)
     ctx->observer_network_count = 0;
     memset(ctx->observer_networks, 0, sizeof(observer_network_t) * MAX_OBSERVER_NETWORKS);
 
-    // Flush UART buffer
-    observer_flush_transport_input(task_tab, uart_port);
+    bool scan_busy = janos_console_occupied(task_tab);
+    if (!scan_busy) {
+        (void)check_wps_status_for_tab(task_tab);
+        scan_busy = janos_console_occupied(task_tab) || ctx->janos_wps_active;
+    }
 
-    observer_apply_vendor_settings(ctx);
+    // Flush UART buffer
+    if (!scan_busy) observer_flush_transport_input(task_tab, uart_port);
+
+    if (!scan_busy) observer_apply_vendor_settings(ctx);
 
     // Step 1: Run scan_networks
     char scan_cmd[] = "scan_networks\r\n";
-    transport_write_bytes_tab(task_tab, uart_port, scan_cmd, strlen(scan_cmd));
-    ESP_LOGI(TAG, "[%s] Sent: scan_networks", uart_name);
+    if (!scan_busy) {
+        transport_write_bytes_tab(task_tab, uart_port, scan_cmd, strlen(scan_cmd));
+        ESP_LOGI(TAG, "[%s] Sent: scan_networks", uart_name);
+    }
 
     // Wait for scan to complete - use PSRAM buffers
     char *rx_buffer = ctx->observer_rx_buffer;
@@ -21435,7 +23757,8 @@ static void observer_start_task(void *arg)
     TickType_t start_time = xTaskGetTickCount();
     TickType_t timeout_ticks = pdMS_TO_TICKS(UART_RX_TIMEOUT);
 
-    while (!scan_complete && (xTaskGetTickCount() - start_time) < timeout_ticks && ctx->observer_running) {
+    while (!scan_complete && !scan_busy &&
+           (xTaskGetTickCount() - start_time) < timeout_ticks && ctx->observer_running) {
         int len = transport_read_bytes_tab(task_tab, uart_port, rx_buffer, UART_BUF_SIZE - 1, pdMS_TO_TICKS(100));
 
         if (len > 0) {
@@ -21454,6 +23777,12 @@ static void observer_start_task(void *arg)
                         if (strstr(line_buffer, "Scan results printed") != NULL) {
                             scan_complete = true;
                             ESP_LOGI(TAG, "Network scan complete marker found");
+                            break;
+                        }
+                        if (janos_scan_line_is_busy(line_buffer)) {
+                            scan_busy = true;
+                            ESP_LOGW(TAG, "[%s] Observer scan refused: %s",
+                                     uart_name, line_buffer);
                             break;
                         }
 
@@ -21476,6 +23805,34 @@ static void observer_start_task(void *arg)
                 }
             }
         }
+    }
+
+    if (!ctx->observer_running) {
+        ctx->observer_start_active = false;
+        vTaskDelete(NULL);
+        return;
+    }
+
+    if (!scan_complete) {
+        ctx->observer_network_count = 0;
+        memset(ctx->observer_networks, 0,
+               sizeof(observer_network_t) * MAX_OBSERVER_NETWORKS);
+        ctx->observer_running = false;
+        ctx->observer_start_active = false;
+        if (bsp_display_lock(0)) {
+            update_observer_table(ctx);
+            if (ctx->observer_status_label)
+                lv_label_set_text(ctx->observer_status_label,
+                                  scan_busy ? "Radio busy - observer scan not started"
+                                            : "Observer scan incomplete - retry");
+            if (ctx->observer_start_btn)
+                lv_obj_clear_state(ctx->observer_start_btn, LV_STATE_DISABLED);
+            if (ctx->observer_stop_btn)
+                lv_obj_add_state(ctx->observer_stop_btn, LV_STATE_DISABLED);
+            bsp_display_unlock();
+        }
+        vTaskDelete(NULL);
+        return;
     }
 
     // Save count of scanned networks directly to context
@@ -21556,14 +23913,81 @@ static void observer_start_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    observer_flush_transport_input(task_tab, uart_port);
-    observer_send_command_to_transport(task_tab, uart_port, "unselect_networks", "Observer");
-    vTaskDelay(pdMS_TO_TICKS(50));
+    bool sniffer_busy = janos_console_occupied(task_tab);
+    if (!sniffer_busy) {
+        (void)check_wps_status_for_tab(task_tab);
+        sniffer_busy = janos_console_occupied(task_tab) || ctx->janos_wps_active;
+    }
+    if (!sniffer_busy) {
+        observer_flush_transport_input(task_tab, uart_port);
+        observer_send_command_to_transport(task_tab, uart_port, "unselect_networks", "Observer");
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
     char sniffer_cmd[] = "start_sniffer_noscan\r\n";
-    transport_write_bytes_tab(task_tab, uart_port, sniffer_cmd, strlen(sniffer_cmd));
-    ESP_LOGI(TAG, "[%s] Sent: start_sniffer_noscan", uart_name);
+    if (!sniffer_busy) {
+        transport_write_bytes_tab(task_tab, uart_port, sniffer_cmd, strlen(sniffer_cmd));
+        ESP_LOGI(TAG, "[%s] Sent: start_sniffer_noscan", uart_name);
+    }
 
-    vTaskDelay(pdMS_TO_TICKS(1000));  // Wait for sniffer to start
+    // JanOS can reject this transition if WPS acquired the radio after the
+    // scan. Wait for its success line instead of reporting "Observing" on a
+    // timer while an old sniffer snapshot is still on the Monster.
+    bool sniffer_started = false;
+    char sniffer_line[256];
+    size_t sniffer_line_pos = 0;
+    TickType_t sniffer_started_at = xTaskGetTickCount();
+    while (ctx->observer_running && !sniffer_started && !sniffer_busy &&
+           xTaskGetTickCount() - sniffer_started_at < pdMS_TO_TICKS(1800)) {
+        int len = transport_read_bytes_tab(task_tab, uart_port, rx_buffer,
+                                           UART_BUF_SIZE - 1, pdMS_TO_TICKS(100));
+        for (int i = 0; i < len; i++) {
+            char c = rx_buffer[i];
+            if (c == '\r' || c == '\n') {
+                if (sniffer_line_pos > 0) {
+                    sniffer_line[sniffer_line_pos] = '\0';
+                    if (strstr(sniffer_line, "Sniffer: Now monitoring"))
+                        sniffer_started = true;
+                    else if (janos_scan_line_is_busy(sniffer_line))
+                        sniffer_busy = true;
+                    sniffer_line_pos = 0;
+                }
+            } else if (sniffer_line_pos < sizeof(sniffer_line) - 1) {
+                sniffer_line[sniffer_line_pos++] = c;
+            } else {
+                sniffer_line_pos = 0;
+            }
+        }
+    }
+
+    if (!ctx->observer_running) {
+        ctx->observer_start_active = false;
+        vTaskDelete(NULL);
+        return;
+    }
+    if (!sniffer_started) {
+        ctx->observer_network_count = 0;
+        memset(ctx->observer_networks, 0,
+               sizeof(observer_network_t) * MAX_OBSERVER_NETWORKS);
+        // A positive refusal means our session never started. A missing reply
+        // leaves the Monster state uncertain, so keep Stop available to the
+        // user while avoiding any automatic stop of a possible WPS session.
+        if (sniffer_busy) ctx->observer_running = false;
+        if (bsp_display_lock(0)) {
+            update_observer_table(ctx);
+            if (ctx->observer_status_label)
+                lv_label_set_text(ctx->observer_status_label,
+                                  sniffer_busy ? "Radio busy - sniffer not started"
+                                               : "Sniffer start unconfirmed - use Stop");
+            if (ctx->observer_start_btn && sniffer_busy)
+                lv_obj_clear_state(ctx->observer_start_btn, LV_STATE_DISABLED);
+            if (ctx->observer_stop_btn && sniffer_busy)
+                lv_obj_add_state(ctx->observer_stop_btn, LV_STATE_DISABLED);
+            bsp_display_unlock();
+        }
+        ctx->observer_start_active = false;
+        vTaskDelete(NULL);
+        return;
+    }
 
     // Step 3: Start periodic timer for polling sniffer results
     if (ctx->observer_running) {
@@ -49010,18 +51434,71 @@ static void pcap_viewer_render_capture_page(pcap_viewer_state_t *state)
 // Deauth Detector Page
 //==================================================================================
 
-// Update the deauth table UI with current entries
-static void update_deauth_table(void)
+static void detector_history_display_time(int64_t epoch_s, uint64_t uptime_s,
+                                          char *out, size_t out_size)
 {
-    if (!deauth_table) return;
+    char local[32];
+    if (detector_history_local_time(epoch_s, local)) {
+        snprintf(out, out_size, "%s", local);
+    } else {
+        snprintf(out, out_size, "uptime %lluh %02llum %02llus",
+                 (unsigned long long)(uptime_s / 3600),
+                 (unsigned long long)((uptime_s / 60) % 60),
+                 (unsigned long long)(uptime_s % 60));
+    }
+}
+
+static void detector_history_add_seen_label(lv_obj_t *row, const deauth_entry_t *entry)
+{
+    char first[48], last[48];
+    detector_history_display_time(entry->first_seen_epoch_s,
+                                  entry->first_seen_uptime_s, first, sizeof(first));
+    detector_history_display_time(entry->last_seen_epoch_s,
+                                  entry->last_seen_uptime_s, last, sizeof(last));
+    lv_obj_t *seen = lv_label_create(row);
+    lv_label_set_text_fmt(seen, "Seen: %u | First: %s | Last: %s",
+                          (unsigned)entry->occurrences, first, last);
+    lv_obj_set_style_text_font(seen, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(seen, lv_color_hex(0xCCCCCC), 0);
+    lv_obj_set_width(seen, lv_pct(100));
+    lv_label_set_long_mode(seen, LV_LABEL_LONG_WRAP);
+}
+
+static void deauth_detector_render_storage_status(tab_context_t *ctx)
+{
+    if (!ctx) return;
+    if (ctx->deauth_detector_storage_label) {
+        lv_label_set_text(ctx->deauth_detector_storage_label,
+                          ctx->deauth_detector_storage_message);
+        lv_obj_set_style_text_color(ctx->deauth_detector_storage_label,
+                                    ctx->deauth_detector_storage_error
+                                        ? COLOR_MATERIAL_RED : lv_color_hex(0xCCCCCC), 0);
+    }
+    if (ctx->deauth_detector_save_btn) {
+        if (ctx->deauth_detector_export_active || ctx->deauth_entry_count == 0)
+            lv_obj_add_state(ctx->deauth_detector_save_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_save_btn, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_clear_btn) {
+        if (ctx->deauth_entry_count == 0)
+            lv_obj_add_state(ctx->deauth_detector_clear_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_clear_btn, LV_STATE_DISABLED);
+    }
+}
+
+// Update the deauth table UI with current grouped observations
+static void update_deauth_table(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_table || !ctx->deauth_entries) return;
+    lv_obj_t *deauth_table = ctx->deauth_detector_table;
 
     // Save scroll position
     lv_coord_t scroll_y = lv_obj_get_scroll_y(deauth_table);
 
     lv_obj_clean(deauth_table);
 
-    for (int i = 0; i < deauth_entry_count; i++) {
-        deauth_entry_t *entry = &deauth_entries[i];
+    for (int i = 0; i < ctx->deauth_entry_count; i++) {
+        deauth_entry_t *entry = &ctx->deauth_entries[i];
 
         lv_obj_t *row = lv_obj_create(deauth_table);
         lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
@@ -49029,16 +51506,54 @@ static void update_deauth_table(void)
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_set_style_radius(row, 6, 0);
         lv_obj_set_style_pad_all(row, 8, 0);
+        lv_obj_set_style_pad_column(row, 8, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+        if (entry->is_csa) {
+            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
+            lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START,
+                                  LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+            lv_obj_set_style_pad_row(row, 4, 0);
+            lv_obj_t *summary = lv_label_create(row);
+            lv_label_set_text_fmt(summary, "CSA | %s | RX CH%d -> TO CH%d",
+                                  entry->ap_name, entry->channel, entry->target_channel);
+            lv_obj_set_style_text_font(summary, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_text_color(summary, COLOR_MATERIAL_AMBER, 0);
+            lv_obj_set_width(summary, lv_pct(100));
+            lv_label_set_long_mode(summary, LV_LABEL_LONG_WRAP);
+            lv_obj_t *identity = lv_label_create(row);
+            lv_label_set_text_fmt(identity, "BSSID: %s | Claimed TX: %s",
+                                  entry->bssid, entry->claimed_tx);
+            lv_obj_set_style_text_font(identity, &lv_font_montserrat_12, 0);
+            lv_obj_set_style_text_color(identity, lv_color_hex(0xCCCCCC), 0);
+            lv_obj_set_width(identity, lv_pct(100));
+            lv_label_set_long_mode(identity, LV_LABEL_LONG_WRAP);
+            lv_obj_t *detail = lv_label_create(row);
+            char operating_class[12];
+            if (entry->csa_class < 0) snprintf(operating_class, sizeof(operating_class), "-");
+            else snprintf(operating_class, sizeof(operating_class), "%d", entry->csa_class);
+            lv_label_set_text_fmt(detail, "%s | JanOS COUNT: %d | %d dBm | Mode: %d | Class: %s",
+                                  entry->csa_via, entry->csa_count, entry->rssi,
+                                  entry->csa_mode, operating_class);
+            lv_obj_set_style_text_font(detail, &lv_font_montserrat_12, 0);
+            lv_obj_set_style_text_color(detail, lv_color_hex(0xCCCCCC), 0);
+            lv_obj_set_width(detail, lv_pct(100));
+            lv_label_set_long_mode(detail, LV_LABEL_LONG_WRAP);
+            detector_history_add_seen_label(row, entry);
+            continue;
+        }
+
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_style_pad_row(row, 4, 0);
 
         // Channel
         lv_obj_t *ch_lbl = lv_label_create(row);
         lv_label_set_text_fmt(ch_lbl, "CH%d", entry->channel);
         lv_obj_set_style_text_font(ch_lbl, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(ch_lbl, COLOR_MATERIAL_AMBER, 0);
-        lv_obj_set_width(ch_lbl, 50);
+        lv_obj_set_width(ch_lbl, 124);
 
         // AP Name
         lv_obj_t *ap_lbl = lv_label_create(row);
@@ -49053,7 +51568,7 @@ static void update_deauth_table(void)
         lv_label_set_text(bssid_lbl, entry->bssid);
         lv_obj_set_style_text_font(bssid_lbl, &lv_font_montserrat_12, 0);
         lv_obj_set_style_text_color(bssid_lbl, lv_color_hex(0x888888), 0);
-        lv_obj_set_width(bssid_lbl, 140);
+        lv_obj_set_width(bssid_lbl, 150);
 
         // RSSI
         lv_obj_t *rssi_lbl = lv_label_create(row);
@@ -49066,38 +51581,155 @@ static void update_deauth_table(void)
         } else {
             lv_obj_set_style_text_color(rssi_lbl, COLOR_MATERIAL_RED, 0);
         }
-        lv_obj_set_width(rssi_lbl, 45);
+        lv_obj_set_width(rssi_lbl, 90);
+        if (entry->is_deauth_v2) {
+            lv_obj_t *frame_detail = lv_label_create(row);
+            bool broadcast = detector_history_mac_equal(entry->frame_da,
+                                                         "FF:FF:FF:FF:FF:FF");
+            if (entry->reason_known) {
+                lv_label_set_text_fmt(frame_detail,
+                                      "Claimed TX: %s | Frame recipient (DA): %s%s | Reason: %d",
+                                      entry->claimed_tx, entry->frame_da,
+                                      broadcast ? " (broadcast; no single recipient)" : "",
+                                      entry->reason_code);
+            } else {
+                lv_label_set_text_fmt(frame_detail,
+                                      "Claimed TX: %s | Frame recipient (DA): %s%s | "
+                                      "Reason: unknown (protected/encrypted frame)",
+                                      entry->claimed_tx, entry->frame_da,
+                                      broadcast ? " (broadcast; no single recipient)" : "");
+            }
+            lv_obj_set_style_text_font(frame_detail, &lv_font_montserrat_12, 0);
+            lv_obj_set_style_text_color(frame_detail, lv_color_hex(0xCCCCCC), 0);
+            lv_obj_set_width(frame_detail, lv_pct(100));
+            lv_label_set_long_mode(frame_detail, LV_LABEL_LONG_WRAP);
+        }
+        detector_history_add_seen_label(row, entry);
     }
+
+    if (ctx->deauth_detector_count_label) {
+        lv_label_set_text_fmt(ctx->deauth_detector_count_label,
+                              "Observed: %llu DEAUTH | %llu CSA | Latest groups: %d/%d",
+                              (unsigned long long)ctx->deauth_total_deauth,
+                              (unsigned long long)ctx->deauth_total_csa,
+                              ctx->deauth_entry_count, DEAUTH_DETECTOR_MAX_ENTRIES);
+    }
+    deauth_detector_render_storage_status(ctx);
 
     // Restore scroll position
     lv_obj_scroll_to_y(deauth_table, scroll_y, LV_ANIM_OFF);
+}
+
+// Parse CSA event fields in wire order, leaving SSID as the final opaque value.
+// Raw channel/mode/class bytes are observations, not a regulatory validation.
+static bool csa_parse_number(const char **cursor, const char *key, int minimum,
+                             int maximum, int *value)
+{
+    size_t key_len = strlen(key);
+    if (strncmp(*cursor, key, key_len)) return false;
+    const char *p = *cursor + key_len;
+    bool negative = *p == '-';
+    if (negative) p++;
+    if (!isdigit((unsigned char)*p)) return false;
+    int number = 0;
+    while (isdigit((unsigned char)*p)) {
+        if (number > 255) return false;
+        number = number * 10 + (*p++ - '0');
+    }
+    if (negative) number = -number;
+    if (number < minimum || number > maximum || strncmp(p, " | ", 3)) return false;
+    *value = number;
+    *cursor = p + 3;
+    return true;
+}
+
+static bool csa_parse_mac(const char **cursor, const char *key, char out[18])
+{
+    size_t key_len = strlen(key);
+    if (strncmp(*cursor, key, key_len)) return false;
+    const char *p = *cursor + key_len;
+    if (strlen(p) < 20) return false;
+    for (int i = 0; i < 17; i++) {
+        if (i % 3 == 2 ? p[i] != ':' : !isxdigit((unsigned char)p[i])) return false;
+    }
+    if (strncmp(p + 17, " | ", 3)) return false;
+    memcpy(out, p, 17);
+    out[17] = '\0';
+    *cursor = p + 20;
+    return true;
+}
+
+static bool parse_csa_line(const char *line, deauth_entry_t *entry)
+{
+    if (!line || !entry) return false;
+    size_t length = 0;
+    while (length < 256 && line[length]) length++;
+    if (length == 256) return false;
+    const char *p = strstr(line, "[CSA] ");
+    if (!p) return false;
+    p += 6;
+    deauth_entry_t parsed = { .is_csa = true, .csa_class = -1 };
+    if (!csa_parse_number(&p, "RX: ", 0, 255, &parsed.channel) ||
+        !csa_parse_number(&p, "TO: ", 0, 255, &parsed.target_channel) ||
+        !csa_parse_mac(&p, "BSSID: ", parsed.bssid) ||
+        !csa_parse_mac(&p, "TX: ", parsed.claimed_tx) ||
+        !csa_parse_number(&p, "RSSI: ", -128, 127, &parsed.rssi)) return false;
+    const char *types[] = { "beacon", "probe", "action" };
+    bool found = false;
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+        char field[24];
+        snprintf(field, sizeof(field), "VIA: %s | ", types[i]);
+        size_t size = strlen(field);
+        if (!strncmp(p, field, size)) {
+            snprintf(parsed.csa_via, sizeof(parsed.csa_via), "%s", types[i]);
+            p += size;
+            found = true;
+            break;
+        }
+    }
+    if (!found || !csa_parse_number(&p, "COUNT: ", 0, 255, &parsed.csa_count) ||
+        !csa_parse_number(&p, "MODE: ", 0, 255, &parsed.csa_mode)) return false;
+    if (!strncmp(p, "CLASS: - | ", 11)) p += 11;
+    else if (!csa_parse_number(&p, "CLASS: ", 0, 255, &parsed.csa_class)) return false;
+    if (strncmp(p, "SSID: ", 6)) return false;
+    p += 6;
+    size_t ssid_len = strlen(p);
+    if (!ssid_len || ssid_len >= sizeof(parsed.ap_name)) return false;
+    for (size_t i = 0; i < ssid_len; i++) {
+        if ((unsigned char)p[i] < 32 || (unsigned char)p[i] == 127) return false;
+    }
+    memcpy(parsed.ap_name, p, ssid_len + 1);
+    *entry = parsed;
+    return true;
 }
 
 // Parse deauth line and add to entries
 // Format: [DEAUTH] CH: <channel> | AP: <ap_name> (<bssid>) | RSSI: <rssi>
 static bool parse_deauth_line(const char *line, deauth_entry_t *entry)
 {
-    if (strstr(line, "[DEAUTH]") == NULL) return false;
+    if (!line || !entry) return false;
+    const char *cursor = strstr(line, "[DEAUTH] ");
+    if (!cursor) return false;
+    const char *instruction = strstr(line, "Output: ");
+    if (instruction && instruction < cursor) return false;
+    cursor += sizeof("[DEAUTH] ") - 1;
 
-    // Parse channel
-    const char *ch_ptr = strstr(line, "CH:");
-    if (!ch_ptr) return false;
-    entry->channel = atoi(ch_ptr + 3);
+    deauth_entry_t parsed = {0};
+    if (!csa_parse_number(&cursor, "CH: ", 0, 255, &parsed.channel) ||
+        strncmp(cursor, "AP:", 3)) return false;
 
     // Parse AP name - between "AP: " and " ("
-    const char *ap_ptr = strstr(line, "AP:");
-    if (!ap_ptr) return false;
-    ap_ptr += 3;
+    const char *ap_ptr = cursor + 3;
     while (*ap_ptr == ' ') ap_ptr++;
 
-    const char *paren = strchr(ap_ptr, '(');
+    const char *paren = strrchr(ap_ptr, '(');
     if (!paren) return false;
 
     size_t ap_len = paren - ap_ptr;
     while (ap_len > 0 && ap_ptr[ap_len - 1] == ' ') ap_len--;
-    if (ap_len >= sizeof(entry->ap_name)) ap_len = sizeof(entry->ap_name) - 1;
-    memcpy(entry->ap_name, ap_ptr, ap_len);
-    entry->ap_name[ap_len] = '\0';
+    if (ap_len >= sizeof(parsed.ap_name)) ap_len = sizeof(parsed.ap_name) - 1;
+    memcpy(parsed.ap_name, ap_ptr, ap_len);
+    parsed.ap_name[ap_len] = '\0';
 
     // Parse BSSID - between "(" and ")"
     paren++;
@@ -49105,165 +51737,1972 @@ static bool parse_deauth_line(const char *line, deauth_entry_t *entry)
     if (!paren_end) return false;
 
     size_t bssid_len = paren_end - paren;
-    if (bssid_len >= sizeof(entry->bssid)) bssid_len = sizeof(entry->bssid) - 1;
-    memcpy(entry->bssid, paren, bssid_len);
-    entry->bssid[bssid_len] = '\0';
+    if (bssid_len != 17) return false;
+    for (size_t i = 0; i < bssid_len; i++) {
+        if (i % 3 == 2 ? paren[i] != ':' : !isxdigit((unsigned char)paren[i])) return false;
+    }
+    memcpy(parsed.bssid, paren, bssid_len);
+    parsed.bssid[bssid_len] = '\0';
 
     // Parse RSSI
-    const char *rssi_ptr = strstr(line, "RSSI:");
-    if (!rssi_ptr) return false;
-    entry->rssi = atoi(rssi_ptr + 5);
+    const char *rssi_ptr = paren_end + 1;
+    if (strncmp(rssi_ptr, " | RSSI: ", 9)) return false;
+    rssi_ptr += 9;
+    const char *rssi_number = rssi_ptr;
+    if (*rssi_ptr == '-') rssi_ptr++;
+    if (!isdigit((unsigned char)*rssi_ptr)) return false;
+    char *end = NULL;
+    long rssi = strtol(rssi_number, &end, 10);
+    if (rssi < -128 || rssi > 127 || (*end != '\0' && *end != '\x1b')) return false;
+    parsed.rssi = (int)rssi;
 
+    *entry = parsed;
+    return true;
+}
+
+static bool deauth_v2_parse_reason(const char **cursor, int *reason,
+                                   bool *reason_known)
+{
+    const char *p = *cursor;
+    if (!reason || !reason_known || strncmp(p, "REASON: ", 8)) return false;
+    p += 8;
+    if (*p == '-' && strncmp(p + 1, " | ", 3) == 0) {
+        *reason = 0;
+        *reason_known = false;
+        *cursor = p + 4;
+        return true;
+    }
+    if (!isdigit((unsigned char)*p)) return false;
+    unsigned value = 0;
+    int digits = 0;
+    while (isdigit((unsigned char)*p)) {
+        if (++digits > 5) return false;
+        value = value * 10U + (unsigned)(*p++ - '0');
+    }
+    if (value > 65535U || strncmp(p, " | ", 3)) return false;
+    *reason = (int)value;
+    *reason_known = true;
+    *cursor = p + 3;
+    return true;
+}
+
+static bool parse_deauth_v2_line(const char *line, deauth_entry_t *entry)
+{
+    if (!line || !entry) return false;
+    size_t length = 0;
+    while (length < 512 && line[length]) ++length;
+    if (length == 512) return false;
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (strncmp(p, "> ", 2) == 0) p += 2;
+    else if (strncmp(p, "I JanOS: ", 9) == 0) p += 9;
+    if (strncmp(p, "[DEAUTH_V2] ", sizeof("[DEAUTH_V2] ") - 1)) return false;
+    p += sizeof("[DEAUTH_V2] ") - 1;
+    deauth_entry_t parsed = { .is_deauth_v2 = true };
+    if (!csa_parse_number(&p, "CH: ", 0, 255, &parsed.channel) ||
+        !csa_parse_mac(&p, "BSSID: ", parsed.bssid) ||
+        !csa_parse_mac(&p, "TX: ", parsed.claimed_tx) ||
+        !csa_parse_mac(&p, "DA: ", parsed.frame_da) ||
+        !csa_parse_number(&p, "RSSI: ", -128, 127, &parsed.rssi) ||
+        !deauth_v2_parse_reason(&p, &parsed.reason_code, &parsed.reason_known) ||
+        strncmp(p, "SSID: ", 6)) return false;
+    p += 6;
+    size_t ssid_length = strlen(p);
+    if (ssid_length == 0 || ssid_length >= sizeof(parsed.ap_name)) return false;
+    for (size_t i = 0; i < ssid_length; ++i) {
+        unsigned char c = (unsigned char)p[i];
+        if (c < 32 || c == 127) return false;
+    }
+    memcpy(parsed.ap_name, p, ssid_length + 1);
+    *entry = parsed;
     return true;
 }
 
 // Deauth detector monitor task
-static void deauth_detector_task(void *arg)
+static bool deauth_detector_bound_transport_available(const tab_context_t *ctx)
 {
-    // Get context passed to task
-    tab_context_t *ctx = (tab_context_t *)arg;
+    if (!ctx) return false;
+    tab_id_t tab = ctx->deauth_detector_bound_tab;
+    if (tab < TAB_GROVE || tab > TAB_MBUS ||
+        ctx->deauth_detector_bound_port != uart_port_for_tab(tab)) return false;
+    if (tab == TAB_USB) {
+        return usb_cdc_connected && usb_transport_ready && usb_cdc_handle &&
+               ctx->deauth_detector_bound_link_generation ==
+                   atomic_load(&sta_mac_usb_generation);
+    }
+    return tab == TAB_GROVE ? grove_detected : (mbus_detected && uart2_initialized);
+}
 
-    // Determine UART from context
-    tab_id_t task_tab = tab_id_for_ctx(ctx);
-    uart_port_t uart_port = (task_tab == TAB_MBUS && uart2_initialized) ? UART2_NUM : UART_NUM;
-    const char *uart_name = tab_transport_name(task_tab);
+static bool deauth_detector_link_ready(const tab_context_t *ctx)
+{
+    return ctx && !ctx->deauth_detector_link_lost &&
+           deauth_detector_bound_transport_available(ctx);
+}
 
-    ESP_LOGI(TAG, "[%s] Deauth detector task started for tab %d", uart_name, task_tab);
+static bool deauth_detector_claim_console(tab_context_t *ctx)
+{
+    if (!ctx || !deauth_detector_link_ready(ctx) ||
+        janos_console_occupied(ctx->deauth_detector_bound_tab) ||
+        ctx->janos_wps_active || ctx->scan_in_progress) return false;
+    SemaphoreHandle_t mutex = transport_console_mutex[(size_t)ctx->deauth_detector_bound_tab];
+    if (!mutex || xSemaphoreTake(mutex, 0) != pdTRUE) return false;
+    ctx->deauth_detector_console_claimed = true;
+    if (ctx->deauth_detector_bound_tab == TAB_USB) {
+        usb_rx_exclusive = true;
+        usb_flush_input(80);
+    } else {
+        uart_flush_input(ctx->deauth_detector_bound_port);
+    }
+    return true;
+}
 
-    static char rx_buffer[512];
-    static char line_buffer[256];
-    int line_pos = 0;
+static void deauth_detector_release_console(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_console_claimed) return;
+    if (ctx->deauth_detector_bound_tab == TAB_USB) usb_rx_exclusive = false;
+    SemaphoreHandle_t mutex = transport_console_mutex[(size_t)ctx->deauth_detector_bound_tab];
+    ctx->deauth_detector_console_claimed = false;
+    if (mutex) xSemaphoreGive(mutex);
+}
 
-    // Use context's flag
-    while (ctx && ctx->deauth_detector_running) {
-        int len = transport_read_bytes(uart_port, rx_buffer, sizeof(rx_buffer) - 1, pdMS_TO_TICKS(100));
+static bool deauth_detector_send_bound(tab_context_t *ctx, const char *command)
+{
+    if (!ctx || !command || !deauth_detector_link_ready(ctx)) return false;
+    size_t length = strlen(command);
+    tab_id_t tab = ctx->deauth_detector_bound_tab;
+    uart_port_t port = ctx->deauth_detector_bound_port;
+    int written = transport_write_bytes_tab(tab, port, command, length);
+    int newline = written == (int)length
+                      ? transport_write_bytes_tab(tab, port, "\r\n", 2) : 0;
+    if (written != (int)length || newline != 2) return false;
+    ESP_LOGI(TAG, "[%s] Detector TX: %s", tab_transport_name(tab), command);
+    return true;
+}
 
-        if (len > 0) {
-            rx_buffer[len] = '\0';
+static bool deauth_forensic_row_matches(const tab_context_t *ctx,
+                                        const detector_forensic_row_t *row)
+{
+    if (!ctx || !row) return false;
+    if (ctx->deauth_forensic_filter_bssid[0] &&
+        strcmp(ctx->deauth_forensic_filter_bssid, row->bssid)) return false;
+    if (ctx->deauth_forensic_filter_da[0] &&
+        strcmp(ctx->deauth_forensic_filter_da, row->da)) return false;
+    if (ctx->deauth_forensic_filter_frame >= 0 &&
+        ctx->deauth_forensic_filter_frame != (int)row->frame) return false;
+    if (ctx->deauth_forensic_filter_reason_unknown) return !row->reason_known;
+    if (ctx->deauth_forensic_filter_reason >= 0 &&
+        (!row->reason_known || row->reason != ctx->deauth_forensic_filter_reason))
+        return false;
+    return true;
+}
 
-            for (int i = 0; i < len; i++) {
-                char c = rx_buffer[i];
+static void deauth_forensic_add_empty(lv_obj_t *list, const char *text)
+{
+    if (!list || !text) return;
+    lv_obj_t *label = lv_label_create(list);
+    lv_label_set_text(label, text);
+    lv_obj_set_width(label, lv_pct(100));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(label, ui_muted_color(), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+}
 
-                if (c == '\n' || c == '\r') {
-                    if (line_pos > 0) {
-                        line_buffer[line_pos] = '\0';
+static void deauth_forensic_render_evidence(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_forensic_evidence_list) return;
+    lv_obj_t *list = ctx->deauth_forensic_evidence_list;
+    lv_obj_clean(list);
+    const detector_forensic_session_t *session = &ctx->deauth_forensic;
+    if (!session->marker_seen && !session->active) {
+        deauth_forensic_add_empty(list, "Forensics unavailable for this firmware");
+        return;
+    }
+    if (session->count == 0) {
+        deauth_forensic_add_empty(
+            list, "No forensic records yet - waiting for optional frame details from JanOS");
+        return;
+    }
+    size_t shown = 0;
+    for (size_t i = 0; i < session->count; ++i) {
+        const detector_forensic_row_t *row = &session->rows[i];
+        if (!deauth_forensic_row_matches(ctx, row)) continue;
+        char channel[8], rssi[8], reason[12], sequence[48], retry[12];
+        char protected_text[12], fc[12], gap[32];
+        snprintf(channel, sizeof(channel), row->channel_known ? "%u" : "-", row->channel);
+        snprintf(rssi, sizeof(rssi), row->rssi_known ? "%d" : "-", row->rssi);
+        snprintf(reason, sizeof(reason), row->reason_known ? "%u" : "-", row->reason);
+        if (!row->seq_known ||
+            row->sequence_state == DETECTOR_FORENSIC_INSUFFICIENT_SEQUENCE)
+            snprintf(sequence, sizeof(sequence), "%s",
+                     row->seq_known ? "Insufficient sequence data" : "SEQ - | Insufficient sequence data");
+        else if (row->sequence_state == DETECTOR_FORENSIC_RETRANSMISSION)
+            snprintf(sequence, sizeof(sequence), "SEQ %u | Retransmission", row->seq);
+        else if (row->sequence_state == DETECTOR_FORENSIC_REPEATED_SEQUENCE)
+            snprintf(sequence, sizeof(sequence), "SEQ %u | Repeated sequence", row->seq);
+        else
+            snprintf(sequence, sizeof(sequence), "SEQ %u | delta %u",
+                     row->seq, row->sequence_delta);
+        snprintf(retry, sizeof(retry), row->retry_known ? (row->retry ? "yes" : "no") : "-");
+        snprintf(protected_text, sizeof(protected_text),
+                 row->protected_known ? (row->protected_value ? "yes" : "no") : "-");
+        snprintf(fc, sizeof(fc), row->fc_known ? "0x%04X" : "-", row->fc);
+        snprintf(gap, sizeof(gap), row->gap_known ? "%llu us" : "-",
+                 (unsigned long long)row->gap_us);
+        lv_obj_t *card = lv_obj_create(list);
+        lv_obj_set_width(card, lv_pct(100));
+        lv_obj_set_height(card, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(card, ui_card_color(), 0);
+        lv_obj_set_style_border_color(card, ui_border_color(), 0);
+        lv_obj_set_style_border_width(card, 1, 0);
+        lv_obj_set_style_radius(card, 8, 0);
+        lv_obj_set_style_pad_all(card, 10, 0);
+        lv_obj_t *label = lv_label_create(card);
+        lv_label_set_text_fmt(
+            label,
+            "%s | CH %s | RSSI %s | reason %s\n"
+            "BSSID %s | Claimed TX %s | Frame recipient %s\n"
+            "%s | Retry %s | Protected %s | FC %s | Gap %s",
+            row->frame == DETECTOR_FORENSIC_DEAUTH ? "Deauth" : "Disassoc",
+            channel, rssi, reason, row->bssid, row->tx, row->da,
+            sequence, retry, protected_text, fc, gap);
+        lv_obj_set_width(label, lv_pct(100));
+        lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_color(label, ui_text_color(), 0);
+        ++shown;
+    }
+    if (!shown) deauth_forensic_add_empty(list, "All forensic rows are hidden by the current filters");
+}
 
-                        deauth_entry_t entry;
-                        if (parse_deauth_line(line_buffer, &entry)) {
-                            ESP_LOGI(TAG, "Deauth detected: CH%d %s (%s) RSSI=%d",
-                                     entry.channel, entry.ap_name, entry.bssid, entry.rssi);
-                            // A flood is hundreds of frames a minute; the 15 s
-                            // cooldown on ALARM is what makes this survivable.
-                            alert_chime_play(ALERT_TONE_ALARM);
+static void deauth_forensic_render_summary(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_forensic_summary_label) return;
+    deauth_forensic_refresh_filter_options(ctx);
+    const detector_forensic_session_t *session = &ctx->deauth_forensic;
+    if (!session->marker_seen) {
+        lv_label_set_text(ctx->deauth_forensic_summary_label,
+            session->active ?
+                "No forensic records yet - waiting for optional frame details from JanOS" :
+                              "Forensics unavailable for this firmware");
+        deauth_forensic_render_evidence(ctx);
+        return;
+    }
+    detector_forensic_stats_t stats = {0};
+    detector_forensic_compute_stats(session, &stats);
+    int64_t end = session->active ? esp_timer_get_time() :
+                  ctx->deauth_forensic_ended_local_us;
+    uint64_t duration_s = end > ctx->deauth_forensic_started_local_us &&
+                          ctx->deauth_forensic_started_local_us > 0
+        ? (uint64_t)((end - ctx->deauth_forensic_started_local_us) / 1000000LL) : 0;
+    if (stats.rssi_known) {
+        lv_label_set_text_fmt(
+            ctx->deauth_forensic_summary_label,
+            "Local duration: %llus | Rows: %llu retained %u | Bursts: %llu | Largest: %llu\n"
+            "Unique BSSID/DA: %u/%u | RSSI min/avg/max: %d/%d/%d dBm\n"
+            "Retry: %llu | Protected/unprotected/unknown: %llu/%llu/%llu | Local drops: %llu",
+            (unsigned long long)duration_s, (unsigned long long)session->accepted,
+            (unsigned)session->count, (unsigned long long)session->burst_count,
+            (unsigned long long)session->largest_burst, (unsigned)stats.unique_bssid,
+            (unsigned)stats.unique_da, stats.rssi_min, stats.rssi_average,
+            stats.rssi_max, (unsigned long long)stats.retry_count,
+            (unsigned long long)stats.protected_count,
+            (unsigned long long)stats.unprotected_count,
+            (unsigned long long)stats.protected_unknown,
+            (unsigned long long)session->local_dropped);
+    } else {
+        lv_label_set_text_fmt(
+            ctx->deauth_forensic_summary_label,
+            "Local duration: %llus | Rows: %llu retained %u | Bursts: %llu | Largest: %llu\n"
+            "Unique BSSID/DA: %u/%u | RSSI min/avg/max: -/-/-\n"
+            "Retry: %llu | Protected/unprotected/unknown: %llu/%llu/%llu | Local drops: %llu",
+            (unsigned long long)duration_s, (unsigned long long)session->accepted,
+            (unsigned)session->count, (unsigned long long)session->burst_count,
+            (unsigned long long)session->largest_burst, (unsigned)stats.unique_bssid,
+            (unsigned)stats.unique_da, (unsigned long long)stats.retry_count,
+            (unsigned long long)stats.protected_count,
+            (unsigned long long)stats.unprotected_count,
+            (unsigned long long)stats.protected_unknown,
+            (unsigned long long)session->local_dropped);
+    }
+    deauth_forensic_render_evidence(ctx);
+}
 
-                            // Shift entries down (newest first)
-                            if (deauth_entry_count < DEAUTH_DETECTOR_MAX_ENTRIES) {
-                                deauth_entry_count++;
-                            }
-                            memmove(&deauth_entries[1], &deauth_entries[0],
-                                    (deauth_entry_count - 1) * sizeof(deauth_entry_t));
-                            deauth_entries[0] = entry;
-
-                            // Update UI
-                            bsp_display_lock(0);
-                            update_deauth_table();
-                            bsp_display_unlock();
-                        }
-
-                        line_pos = 0;
-                    }
-                } else if (line_pos < (int)sizeof(line_buffer) - 1) {
-                    line_buffer[line_pos++] = c;
-                }
-            }
+static void deauth_detector_render_status(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_page) return;
+    const detector_watch_session_t *watch = &ctx->detector_watch;
+    const char *status = "Stopped";
+    switch (watch->phase) {
+        case DETECTOR_WATCH_SCANNING: status = "Scanning JanOS... waiting for complete list"; break;
+        case DETECTOR_WATCH_READY:
+            status = ctx->deauth_detector_selected_mode
+                         ? (watch->selected_count > 0 ? "Selection ready; press Start"
+                                                      : "Scan complete; choose BSSID and press Start")
+                         : "Ready for all channels; press Start";
+            break;
+        case DETECTOR_WATCH_STARTING:
+            status = watch->selected_mode && watch->start_ack_seen &&
+                             (!watch->details_requested || watch->details_confirmed) &&
+                             !watch->watch_verified
+                         ? "Start acknowledged; waiting for BSSID WATCH confirmation"
+                         : watch->legacy_fallback
+                               ? "Starting legacy detector on older JanOS"
+                               : watch->start_ack_seen && !watch->details_confirmed
+                                     ? "Start acknowledged; waiting for V2 format confirmation"
+                                     : "Starting... waiting for JanOS confirmation";
+            break;
+        case DETECTOR_WATCH_RUNNING:
+            status = watch->selected_mode && !watch->watch_verified
+                         ? "Start acknowledged; waiting for BSSID WATCH confirmation"
+                         : "Detector running";
+            break;
+        case DETECTOR_WATCH_STOPPING: status = "Stopping... waiting for JanOS confirmation"; break;
+        case DETECTOR_WATCH_ERROR: status = watch->error[0] ? watch->error : "Detector response error"; break;
+        default: break;
+    }
+    if (ctx->deauth_detector_status_label) lv_label_set_text(ctx->deauth_detector_status_label, status);
+    const char *format = watch->details_confirmed ? "V2 details" :
+                         watch->legacy_fallback ? "Legacy fallback (older JanOS)" :
+                         watch->details_requested ? "V2 pending" : "V2 on next Start";
+    char trace_status[256];
+    char defence_status[256];
+    bool session_trace_requested = watch->trace_requested ||
+                                   watch->trace_state == DETECTOR_TRACE_LEGACY_DROPPED;
+    const char *requested = session_trace_requested ? "yes" : "no";
+    const char *uncertain = watch->remote_state_unknown
+                                ? " (remote state uncertain)" : "";
+    if (!session_trace_requested && ctx->deauth_detector_trace_enabled) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: no (enabled for next Start) | Trace lock: off");
+    } else if (watch->trace_state == DETECTOR_TRACE_UNSUPPORTED) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: yes | Trace unsupported by this JanOS");
+    } else if (watch->trace_state == DETECTOR_TRACE_LEGACY_DROPPED) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: yes | Trace lock: unavailable in legacy fallback");
+    } else if (watch->trace_state == DETECTOR_TRACE_LOCKED) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: %s | Trace lock: channel %d%s", requested,
+                 watch->trace_channel, uncertain);
+    } else if (watch->trace_state == DETECTOR_TRACE_RELEASED) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: %s | Trace: released CH %d after %d ms idle; "
+                 "resuming channel hopping%s",
+                 requested, watch->trace_released_channel,
+                 watch->trace_release_idle_ms, uncertain);
+    } else if (watch->trace_state == DETECTOR_TRACE_RETRY_READY) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: %s | Trace: tune failed on channel %d (%s); "
+                 "armed for retry%s",
+                 requested, watch->trace_failed_channel,
+                 watch->trace_error[0] ? watch->trace_error : "unknown error",
+                 uncertain);
+    } else if (watch->trace_state == DETECTOR_TRACE_CONFIRMING) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: %s | Trace: confirming %s from CH %d (%d ms)%s",
+                 requested,
+                 watch->trace_confirming_bssid[0] ? watch->trace_confirming_bssid : "unknown BSSID",
+                 watch->trace_first_channel, watch->trace_window_ms, uncertain);
+    } else if (watch->trace_state == DETECTOR_TRACE_ARMED) {
+        if (watch->trace_released_channel > 0 && watch->trace_release_idle_ms > 0) {
+            snprintf(trace_status, sizeof(trace_status),
+                     "Trace requested: yes | Trace: armed after idle release of CH %d "
+                     "(%d ms); waiting for first eligible DEAUTH%s",
+                     watch->trace_released_channel, watch->trace_release_idle_ms,
+                     uncertain);
+        } else {
+            snprintf(trace_status, sizeof(trace_status),
+                     "Trace requested: yes | Trace: armed; waiting for first eligible DEAUTH%s",
+                     uncertain);
         }
+    } else if (watch->trace_state == DETECTOR_TRACE_WAITING_ARM) {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: yes | Trace: waiting for JanOS arm confirmation%s",
+                 uncertain);
+    } else {
+        snprintf(trace_status, sizeof(trace_status),
+                 "Trace requested: no | Trace lock: off");
+    }
+    if (watch->defence_state == DETECTOR_DEFENCE_UNSUPPORTED) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence unsupported by this JanOS; no passive fallback started");
+    } else if (watch->defence_state == DETECTOR_DEFENCE_WAITING_ARM) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence: waiting for JanOS arm confirmation%s", uncertain);
+    } else if (watch->defence_state == DETECTOR_DEFENCE_ARMED) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence: armed for %d protected BSSID%s | PMKID Lab: %s%s",
+                 watch->defence_targets, watch->defence_targets == 1 ? "" : "s",
+                 watch->pmkid_decoy_requested ? "enabled" : "monitor only", uncertain);
+    } else if (watch->defence_state == DETECTOR_DEFENCE_TRIGGERED) {
+        if (watch->defence_decision == DETECTOR_DEFENCE_DECISION_OBSERVE) {
+            snprintf(defence_status, sizeof(defence_status),
+                     "Defence: observing %s on RX channel %d; no response TX requested%s",
+                     watch->defence_bssid[0] ? watch->defence_bssid : "unknown BSSID",
+                     watch->defence_channel, uncertain);
+        } else {
+            snprintf(defence_status, sizeof(defence_status),
+                     "Defence: responding for %s on RX channel %d; TX not confirmed%s",
+                     watch->defence_bssid[0] ? watch->defence_bssid : "unknown BSSID",
+                     watch->defence_channel, uncertain);
+        }
+    } else if (watch->defence_state == DETECTOR_DEFENCE_PROVISIONAL) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence: provisional RX channel %d for %s; TX not confirmed%s",
+                 watch->defence_channel,
+                 watch->defence_bssid[0] ? watch->defence_bssid : "unknown BSSID",
+                 uncertain);
+    } else if (watch->defence_state == DETECTOR_DEFENCE_TX_OK) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence: decoy TX confirmed by JanOS | responses: %llu%s",
+                 (unsigned long long)watch->defence_responses, uncertain);
+    } else if (watch->defence_state == DETECTOR_DEFENCE_TX_ERROR) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence: JanOS reported a TX error | errors: %llu%s",
+                 (unsigned long long)watch->defence_errors, uncertain);
+    } else if (watch->defence_state == DETECTOR_DEFENCE_RELEASED) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence: released %s from channel %d after idle; suppressed: %llu%s",
+                 watch->defence_bssid[0] ? watch->defence_bssid : "unknown BSSID",
+                 watch->defence_channel,
+                 (unsigned long long)watch->defence_suppressed, uncertain);
+    } else if (ctx->deauth_detector_defence_enabled &&
+               !watch->defence_requested) {
+        snprintf(defence_status, sizeof(defence_status),
+                 "Defence: enabled for next Start | Select protected networks first");
+    } else {
+        snprintf(defence_status, sizeof(defence_status), "Defence: off");
+    }
+    if (ctx->deauth_detector_watch_label) {
+        if (ctx->deauth_detector_selected_mode) {
+            char bssids[96] = {0};
+            int shown = 0;
+            for (int i = 0; watch->networks && i < watch->count && shown < 2; ++i) {
+                const detector_watch_network_t *network = &watch->networks[i];
+                if (!network->selected) continue;
+                bool duplicate = false;
+                for (int previous = 0; previous < i; ++previous) {
+                    if (watch->networks[previous].selected &&
+                        detector_watch_mac_equal(watch->networks[previous].bssid,
+                                                 network->bssid)) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate) continue;
+                size_t used = strlen(bssids);
+                snprintf(bssids + used, sizeof(bssids) - used, "%s%s%s",
+                         shown ? ", " : "", network->bssid,
+                         network->confirmed ? " (WATCH)" : "");
+                shown++;
+            }
+            lv_label_set_text_fmt(ctx->deauth_detector_watch_label,
+                                  "Selected networks | BSSID: %d selected, %d/%d WATCH confirmed%s | Format: %s\n"
+                                  "Watching: %s%s\n%s\n%s",
+                                  watch->selected_count, watch->watched_count,
+                                  watch->selected_count,
+                                  watch->running && !watch->watch_verified ? " (unverified)" : "",
+                                  format, shown ? bssids : "None",
+                                  watch->selected_count > shown ? " ... (tap Selected networks for all)" : "",
+                                  trace_status, defence_status);
+        } else {
+            lv_label_set_text_fmt(ctx->deauth_detector_watch_label,
+                                  "All networks | all channels | Format: %s\n%s\n%s",
+                                  format, trace_status, defence_status);
+        }
+    }
+    if (ctx->deauth_detector_all_btn) {
+        lv_obj_set_style_bg_color(ctx->deauth_detector_all_btn,
+                                  ctx->deauth_detector_selected_mode ? lv_color_hex(0x333333) : COLOR_MATERIAL_GREEN, 0);
+    }
+    if (ctx->deauth_detector_selected_btn) {
+        lv_obj_set_style_bg_color(ctx->deauth_detector_selected_btn,
+                                  ctx->deauth_detector_selected_mode ? COLOR_MATERIAL_GREEN : lv_color_hex(0x333333), 0);
+    }
+    bool busy = ctx->deauth_detector_scan_active || ctx->deauth_detector_task_active ||
+                ctx->deauth_detector_scan_task || ctx->deauth_detector_task;
+    bool selection_ready = watch->phase == DETECTOR_WATCH_READY &&
+                           watch->scan_complete && watch->selected_count > 0;
+    if (ctx->deauth_detector_all_btn) {
+        if (busy || watch->remote_state_unknown || ctx->deauth_detector_defence_enabled)
+            lv_obj_add_state(ctx->deauth_detector_all_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_all_btn, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_selected_btn) {
+        if (watch->remote_state_unknown ||
+            (busy && !(ctx->deauth_detector_selected_mode && watch->scan_complete &&
+                       !ctx->deauth_detector_scan_active)))
+            lv_obj_add_state(ctx->deauth_detector_selected_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_selected_btn, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_start_btn) {
+        if (busy || watch->remote_state_unknown || !watch->networks ||
+            (ctx->deauth_detector_selected_mode && !selection_ready) ||
+            (ctx->deauth_detector_defence_enabled &&
+             (!ctx->deauth_detector_selected_mode || !selection_ready)))
+            lv_obj_add_state(ctx->deauth_detector_start_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_start_btn, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_stop_btn) {
+        if ((ctx->deauth_detector_task_active && !ctx->deauth_detector_stop_requested) ||
+            (watch->remote_state_unknown && !ctx->deauth_detector_task_active))
+            lv_obj_clear_state(ctx->deauth_detector_stop_btn, LV_STATE_DISABLED);
+        else lv_obj_add_state(ctx->deauth_detector_stop_btn, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_scan_btn) {
+        if (ctx->deauth_detector_selected_mode)
+            lv_obj_clear_flag(ctx->deauth_detector_scan_btn, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(ctx->deauth_detector_scan_btn, LV_OBJ_FLAG_HIDDEN);
+        if (busy || watch->remote_state_unknown || !watch->networks)
+            lv_obj_add_state(ctx->deauth_detector_scan_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_scan_btn, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_trace_checkbox) {
+        if (ctx->deauth_detector_trace_enabled || ctx->deauth_detector_defence_enabled)
+            lv_obj_add_state(ctx->deauth_detector_trace_checkbox, LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(ctx->deauth_detector_trace_checkbox, LV_STATE_CHECKED);
+        bool trace_frozen = ctx->deauth_detector_task_active ||
+                            ctx->deauth_detector_defence_enabled ||
+                            watch->remote_state_unknown ||
+                            watch->phase == DETECTOR_WATCH_STARTING ||
+                            watch->phase == DETECTOR_WATCH_RUNNING ||
+                            watch->phase == DETECTOR_WATCH_STOPPING;
+        if (trace_frozen)
+            lv_obj_add_state(ctx->deauth_detector_trace_checkbox, LV_STATE_DISABLED);
+        else
+            lv_obj_clear_state(ctx->deauth_detector_trace_checkbox, LV_STATE_DISABLED);
+    }
+    bool mode_frozen = ctx->deauth_detector_task_active ||
+                       watch->remote_state_unknown ||
+                       watch->phase == DETECTOR_WATCH_STARTING ||
+                       watch->phase == DETECTOR_WATCH_RUNNING ||
+                       watch->phase == DETECTOR_WATCH_STOPPING;
+    if (ctx->deauth_detector_defence_checkbox) {
+        if (ctx->deauth_detector_defence_enabled)
+            lv_obj_add_state(ctx->deauth_detector_defence_checkbox, LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(ctx->deauth_detector_defence_checkbox, LV_STATE_CHECKED);
+        if (mode_frozen)
+            lv_obj_add_state(ctx->deauth_detector_defence_checkbox, LV_STATE_DISABLED);
+        else
+            lv_obj_clear_state(ctx->deauth_detector_defence_checkbox, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_pmkid_checkbox) {
+        if (ctx->deauth_detector_pmkid_enabled)
+            lv_obj_add_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_CHECKED);
+        else
+            lv_obj_clear_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_CHECKED);
+        if (mode_frozen || !ctx->deauth_detector_defence_enabled)
+            lv_obj_add_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_DISABLED);
+        else
+            lv_obj_clear_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_picker_status)
+        lv_label_set_text(ctx->deauth_detector_picker_status, status);
+    if (ctx->deauth_detector_picker_count)
+        lv_label_set_text_fmt(ctx->deauth_detector_picker_count, "%d BSSID selected",
+                              watch->selected_count);
+    if (ctx->deauth_detector_picker_done_btn) {
+        if (busy || watch->remote_state_unknown || !selection_ready)
+            lv_obj_add_state(ctx->deauth_detector_picker_done_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_picker_done_btn, LV_STATE_DISABLED);
+    }
+    if (ctx->deauth_detector_picker_rescan_btn) {
+        if (busy || watch->remote_state_unknown || !watch->networks)
+            lv_obj_add_state(ctx->deauth_detector_picker_rescan_btn, LV_STATE_DISABLED);
+        else lv_obj_clear_state(ctx->deauth_detector_picker_rescan_btn, LV_STATE_DISABLED);
+    }
+    deauth_forensic_render_summary(ctx);
+    if (ctx->deauth_detector_network_list) {
+        bool show_network_list = ctx->deauth_detector_picker_overlay &&
+                                 ctx->deauth_detector_selected_mode &&
+                                 watch->scan_complete &&
+                                 (watch->phase == DETECTOR_WATCH_READY ||
+                                  watch->phase == DETECTOR_WATCH_STARTING ||
+                                  watch->phase == DETECTOR_WATCH_RUNNING ||
+                                  watch->phase == DETECTOR_WATCH_ERROR);
+        if (show_network_list)
+            lv_obj_clear_flag(ctx->deauth_detector_network_list, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(ctx->deauth_detector_network_list, LV_OBJ_FLAG_HIDDEN);
+    }
+}
 
-        vTaskDelay(pdMS_TO_TICKS(50));
+static void deauth_detector_render_networks(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_network_list) return;
+    lv_obj_clean(ctx->deauth_detector_network_list);
+    const detector_watch_session_t *watch = &ctx->detector_watch;
+    if (!watch->networks || !watch->scan_complete) return;
+    for (int i = 0; i < watch->count; ++i) {
+        const detector_watch_network_t *network = &watch->networks[i];
+        lv_obj_t *checkbox = lv_checkbox_create(ctx->deauth_detector_network_list);
+        char text[112];
+        snprintf(text, sizeof(text), "%d. %s | %s | CH %d%s", network->index,
+                 network->ssid[0] ? network->ssid : "<hidden>", network->bssid,
+                 network->channel, network->confirmed ? " | WATCH confirmed" : "");
+        lv_checkbox_set_text(checkbox, text);
+        lv_obj_set_width(checkbox, lv_pct(100));
+        lv_obj_set_style_text_color(checkbox, lv_color_hex(0xE6E6E6), 0);
+        if (network->selected) lv_obj_add_state(checkbox, LV_STATE_CHECKED);
+        if (ctx->deauth_detector_task_active || ctx->detector_watch.remote_state_unknown)
+            lv_obj_add_state(checkbox, LV_STATE_DISABLED);
+        uintptr_t key = ((uintptr_t)network->index << 2) |
+                        (uintptr_t)ctx->deauth_detector_bound_tab;
+        lv_obj_add_event_cb(checkbox, deauth_detector_network_cb,
+                            LV_EVENT_VALUE_CHANGED, (void *)key);
+    }
+}
+
+static void deauth_detector_picker_close(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_picker_overlay) return;
+    lv_obj_del(ctx->deauth_detector_picker_overlay);
+    ctx->deauth_detector_picker_overlay = NULL;
+    ctx->deauth_detector_picker_popup = NULL;
+    ctx->deauth_detector_picker_status = NULL;
+    ctx->deauth_detector_picker_count = NULL;
+    ctx->deauth_detector_picker_done_btn = NULL;
+    ctx->deauth_detector_picker_rescan_btn = NULL;
+    ctx->deauth_detector_network_list = NULL;
+}
+
+static bool deauth_detector_picker_open(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_page) return false;
+    if (ctx->deauth_detector_picker_overlay) return true;
+    lv_obj_t *container = lv_obj_get_parent(ctx->deauth_detector_page);
+    if (!container) return false;
+
+    lv_obj_t *overlay = lv_obj_create(container);
+    ctx->deauth_detector_picker_overlay = overlay;
+    style_modal_overlay(overlay, LV_OPA_50);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_move_foreground(overlay);
+
+    lv_obj_t *popup = lv_obj_create(overlay);
+    ctx->deauth_detector_picker_popup = popup;
+    lv_obj_set_size(popup, popup_clamp_w(760), popup_clamp_h(520));
+    lv_obj_center(popup);
+    style_popup_card(popup, 16, COLOR_MATERIAL_AMBER);
+    lv_obj_set_style_bg_color(popup, lv_color_hex(0x1A1A1A), 0);
+    lv_obj_set_style_pad_all(popup, 16, 0);
+    lv_obj_set_style_pad_row(popup, 10, 0);
+    lv_obj_set_flex_flow(popup, LV_FLEX_FLOW_COLUMN);
+    lv_obj_clear_flag(popup, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(popup);
+    lv_label_set_text(title, ctx->deauth_detector_task_active ||
+                             ctx->detector_watch.remote_state_unknown
+                                 ? "Watched networks" : "Select networks to monitor");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(title, COLOR_MATERIAL_AMBER, 0);
+
+    ctx->deauth_detector_picker_status = lv_label_create(popup);
+    lv_obj_set_width(ctx->deauth_detector_picker_status, lv_pct(100));
+    lv_label_set_long_mode(ctx->deauth_detector_picker_status, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(ctx->deauth_detector_picker_status, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(ctx->deauth_detector_picker_status, lv_color_hex(0xFFFFFF), 0);
+
+    ctx->deauth_detector_picker_count = lv_label_create(popup);
+    lv_obj_set_style_text_font(ctx->deauth_detector_picker_count, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(ctx->deauth_detector_picker_count, lv_color_hex(0xE6E6E6), 0);
+
+    ctx->deauth_detector_network_list = lv_obj_create(popup);
+    lv_obj_set_size(ctx->deauth_detector_network_list, lv_pct(100), 0);
+    lv_obj_set_flex_grow(ctx->deauth_detector_network_list, 1);
+    lv_obj_set_style_bg_color(ctx->deauth_detector_network_list, lv_color_hex(0x252525), 0);
+    lv_obj_set_style_border_width(ctx->deauth_detector_network_list, 0, 0);
+    lv_obj_set_style_radius(ctx->deauth_detector_network_list, 8, 0);
+    lv_obj_set_style_pad_all(ctx->deauth_detector_network_list, 8, 0);
+    lv_obj_set_flex_flow(ctx->deauth_detector_network_list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(ctx->deauth_detector_network_list, 8, 0);
+    lv_obj_set_scroll_dir(ctx->deauth_detector_network_list, LV_DIR_VER);
+
+    lv_obj_t *actions = lv_obj_create(popup);
+    lv_obj_set_size(actions, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(actions, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(actions, 0, 0);
+    lv_obj_set_style_pad_all(actions, 0, 0);
+    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(actions, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *rescan = lv_btn_create(actions);
+    ctx->deauth_detector_picker_rescan_btn = rescan;
+    lv_obj_set_size(rescan, 110, 42);
+    lv_obj_set_style_bg_color(rescan, lv_color_hex(0x3A4651), 0);
+    lv_obj_set_style_bg_color(rescan, lv_color_hex(0x555555), LV_STATE_DISABLED);
+    lv_obj_add_event_cb(rescan, deauth_detector_scan_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *rescan_label = lv_label_create(rescan);
+    lv_label_set_text(rescan_label, "Rescan");
+    lv_obj_set_style_text_color(rescan_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(rescan_label);
+
+    lv_obj_t *cancel = lv_btn_create(actions);
+    lv_obj_set_size(cancel, 110, 42);
+    lv_obj_set_style_bg_color(cancel, lv_color_hex(0x3A4651), 0);
+    lv_obj_add_event_cb(cancel, deauth_detector_picker_cancel_cb, LV_EVENT_CLICKED, ctx);
+    app_keyboard_navigation_register_escape(cancel);
+    lv_obj_t *cancel_label = lv_label_create(cancel);
+    lv_label_set_text(cancel_label, "Cancel");
+    lv_obj_set_style_text_color(cancel_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(cancel_label);
+
+    lv_obj_t *done = lv_btn_create(actions);
+    ctx->deauth_detector_picker_done_btn = done;
+    lv_obj_set_size(done, 170, 42);
+    lv_obj_set_style_bg_color(done, COLOR_MATERIAL_GREEN, 0);
+    lv_obj_set_style_bg_color(done, lv_color_hex(0x555555), LV_STATE_DISABLED);
+    lv_obj_add_event_cb(done, deauth_detector_picker_done_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *done_label = lv_label_create(done);
+    lv_label_set_text(done_label, "Use selection");
+    lv_obj_set_style_text_color(done_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(done_label);
+
+    if (ctx->deauth_detector_task_active || ctx->detector_watch.remote_state_unknown) {
+        lv_obj_add_flag(rescan, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(done, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(cancel_label, "Close");
     }
 
-    ESP_LOGI(TAG, "Deauth detector task ended");
-    deauth_detector_task_handle = NULL;
+    deauth_detector_render_networks(ctx);
+    deauth_detector_render_status(ctx);
+    return true;
+}
+
+static void deauth_detector_set_error(tab_context_t *ctx, const char *reason)
+{
+    if (!ctx) return;
+    ctx->detector_watch.phase = DETECTOR_WATCH_ERROR;
+    ctx->detector_watch.running = false;
+    ctx->deauth_detector_running = false;
+    snprintf(ctx->detector_watch.error, sizeof(ctx->detector_watch.error), "%s",
+             reason ? reason : "Detector error");
+    bsp_display_lock(0);
+    deauth_detector_render_status(ctx);
+    bsp_display_unlock();
+}
+
+static void deauth_detector_disconnect_ui(void *user_data)
+{
+    tab_context_t *ctx = (tab_context_t *)user_data;
+    if (!ctx || !ctx->deauth_detector_link_lost) return;
+    detector_watch_connection_lost(&ctx->detector_watch);
+    ctx->deauth_detector_running = false;
+    ctx->deauth_detector_scan_active = false;
+    ctx->deauth_detector_task_active = false;
+    deauth_detector_picker_close(ctx);
+    if (ctx->deauth_detector_ui_dirty) {
+        update_deauth_table(ctx);
+        deauth_forensic_render_summary(ctx);
+        ctx->deauth_detector_ui_dirty = false;
+    }
+    deauth_detector_render_networks(ctx);
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_scan_process_line(tab_context_t *ctx, const char *line)
+{
+    detector_watch_session_t *watch = &ctx->detector_watch;
+    if (janos_scan_line_is_busy(line) || strstr(line, "Failed to start scan")) {
+        ctx->deauth_detector_scan_active = false;
+        deauth_detector_set_error(ctx, "JanOS rejected detector scan");
+        return;
+    }
+    if (detector_watch_ack_scan(watch, line) || !watch->scan_ack_seen) return;
+    if (detector_watch_finish_scan(watch, line)) {
+        ctx->deauth_detector_scan_active = false;
+        bsp_display_lock(0);
+        deauth_detector_render_networks(ctx);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+        return;
+    }
+    if (watch->phase == DETECTOR_WATCH_ERROR) {
+        ctx->deauth_detector_scan_active = false;
+        bsp_display_lock(0);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+        return;
+    }
+    const char *csv = line;
+    if (*csv != '"') {
+        const char *prefix = strstr(line, ": \"");
+        if (prefix) csv = prefix + 2;
+    }
+    if (*csv == '"') {
+        wifi_network_t network = {0};
+        if (!parse_network_line(csv, &network) ||
+            !detector_watch_add_network(watch, network.index, network.ssid,
+                                        network.bssid, network.channel)) {
+            watch->scan_invalid = true;
+        }
+    }
+}
+
+static void deauth_detector_scan_poll(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_scan_active) return;
+    if (!deauth_detector_link_ready(ctx)) {
+        ctx->deauth_detector_link_lost = true;
+        bsp_display_lock(0);
+        deauth_detector_disconnect_ui(ctx);
+        bsp_display_unlock();
+        deauth_detector_release_console(ctx);
+        return;
+    }
+    if (!ctx->deauth_detector_scan_sent) {
+        if (!deauth_detector_claim_console(ctx)) {
+            ctx->deauth_detector_scan_active = false;
+            deauth_detector_set_error(ctx, "Detector scan UART console unavailable");
+            deauth_detector_release_console(ctx);
+            return;
+        }
+        if (!deauth_detector_send_bound(ctx, "scan_networks")) {
+            ctx->deauth_detector_scan_active = false;
+            ctx->detector_watch.remote_state_unknown = true;
+            deauth_detector_set_error(ctx,
+                "Detector scan command write incomplete; remote state unknown");
+            deauth_detector_release_console(ctx);
+            return;
+        }
+        detector_watch_begin_scan(&ctx->detector_watch,
+                                  atomic_load(&detector_scan_epoch[(size_t)ctx->deauth_detector_bound_tab]));
+        ctx->deauth_detector_scan_sent = true;
+        ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+        return;
+    }
+    if (ctx->detector_watch.scan_generation !=
+        atomic_load(&detector_scan_epoch[(size_t)ctx->deauth_detector_bound_tab])) {
+        ctx->deauth_detector_scan_active = false;
+        deauth_detector_set_error(ctx, "Another scan replaced detector scan");
+    } else {
+        char bytes[256];
+        int length = transport_read_bytes_tab(ctx->deauth_detector_bound_tab,
+                                              ctx->deauth_detector_bound_port, bytes,
+                                              sizeof(bytes), pdMS_TO_TICKS(100));
+        for (int i = 0; i < length && ctx->deauth_detector_scan_active; ++i) {
+            char c = bytes[i];
+            if (c == '\r' || c == '\n') {
+                if (ctx->deauth_detector_line_pos > 0 && !ctx->deauth_detector_line_overflow) {
+                    ctx->deauth_detector_line[ctx->deauth_detector_line_pos] = '\0';
+                    deauth_detector_scan_process_line(ctx, ctx->deauth_detector_line);
+                }
+                ctx->deauth_detector_line_pos = 0;
+                ctx->deauth_detector_line_overflow = false;
+            } else if (!ctx->deauth_detector_line_overflow &&
+                       ctx->deauth_detector_line_pos < (int)sizeof(ctx->deauth_detector_line) - 1) {
+                ctx->deauth_detector_line[ctx->deauth_detector_line_pos++] = c;
+            } else {
+                ctx->deauth_detector_line_overflow = true;
+                ctx->detector_watch.scan_invalid = true;
+            }
+        }
+    }
+    if (ctx->deauth_detector_scan_active &&
+        esp_timer_get_time() - ctx->deauth_detector_phase_started_us > 30000000) {
+        ctx->deauth_detector_scan_active = false;
+        deauth_detector_set_error(ctx, "Detector scan timed out before complete list");
+    }
+    if (!ctx->deauth_detector_scan_active) deauth_detector_release_console(ctx);
+}
+
+static void deauth_detector_scan_task(void *arg)
+{
+    tab_context_t *ctx = (tab_context_t *)arg;
+    while (ctx && ctx->deauth_detector_scan_active) {
+        deauth_detector_scan_poll(ctx);
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (ctx) {
+        deauth_detector_release_console(ctx);
+        ctx->deauth_detector_scan_task = NULL;
+        bsp_display_lock(0);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+    }
+    vTaskDelete(NULL);
+}
+
+static void deauth_detector_process_line(tab_context_t *ctx, const char *line)
+{
+    detector_watch_session_t *watch = &ctx->detector_watch;
+    if (detector_forensic_is_candidate_line(line)) {
+        detector_forensic_row_t forensic = {0};
+        if (detector_forensic_parse_line(line, &forensic)) {
+            tab_id_t owner_tab = (tab_id_t)ctx->deauth_detector_bound_tab;
+            uint32_t link_generation = owner_tab == TAB_USB
+                ? atomic_load(&sta_mac_usb_generation) : 0;
+            bool bssid_allowed = detector_watch_accept_event(watch, forensic.bssid);
+            bsp_display_lock(0);
+            if (watch->phase == DETECTOR_WATCH_RUNNING &&
+                !ctx->deauth_detector_stop_requested &&
+                detector_forensic_accept_owned(
+                    &ctx->deauth_forensic, &forensic, owner_tab,
+                    ctx->deauth_detector_bound_port, link_generation,
+                    ctx->deauth_detector_command_generation,
+                    watch->scan_generation, bssid_allowed)) {
+                ctx->deauth_detector_ui_dirty = true;
+            }
+            bsp_display_unlock();
+        }
+        return;
+    }
+    detector_watch_phase_t before = watch->phase;
+    bool was_running = watch->running;
+    bool had_start_ack = watch->start_ack_seen;
+    bool had_details_confirmation = watch->details_confirmed;
+    bool trace_status = detector_watch_is_trace_status_line(line);
+    bool defence_status = detector_watch_is_defence_status_line(line);
+    bool watch_status = detector_watch_is_watch_status_line(line);
+    bool start_status = detector_watch_is_start_status_line(line);
+    bool stop_ack = detector_watch_is_stop_ack_line(line);
+    if (ctx->deauth_detector_stop_requested && stop_ack &&
+        watch->phase == DETECTOR_WATCH_ERROR) {
+        bsp_display_lock(0);
+        if (ctx->deauth_forensic.active)
+            ctx->deauth_forensic_ended_local_us = esp_timer_get_time();
+        detector_forensic_finalize(&ctx->deauth_forensic);
+        watch->running = false;
+        watch->remote_state_unknown = false;
+        watch->trace_requested = false;
+        detector_watch_clear_trace_lock(watch);
+        detector_watch_clear_defence(watch);
+        if (strcmp(watch->error,
+                   "JanOS did not confirm selected BSSID watch; remote state unknown") == 0) {
+            snprintf(watch->error, sizeof(watch->error), "%s",
+                     "JanOS did not confirm selected BSSID watch; safety stop confirmed");
+        }
+        ctx->deauth_detector_task_active = false;
+        deauth_detector_render_status(ctx); // Preserve the reason for the failed start/watch.
+        bsp_display_unlock();
+        return;
+    }
+    detector_watch_status_line(watch, line);
+    if (stop_ack) {
+        bsp_display_lock(0);
+        if (ctx->deauth_forensic.active)
+            ctx->deauth_forensic_ended_local_us = esp_timer_get_time();
+        detector_forensic_finalize(&ctx->deauth_forensic);
+        bsp_display_unlock();
+    }
+    (void)detector_watch_start_watch_deadline(
+        watch, esp_timer_get_time(), &ctx->deauth_detector_watch_started_us);
+    if (watch->legacy_retry_pending) {
+        char legacy_command[sizeof(ctx->deauth_detector_command)];
+        uint32_t generation =
+            atomic_load(&detector_scan_epoch[(size_t)ctx->deauth_detector_bound_tab]);
+        if (!deauth_detector_link_ready(ctx) ||
+            !detector_watch_build_command(watch, ctx->deauth_detector_selected_mode,
+                                          generation, legacy_command,
+                                          sizeof(legacy_command)) ||
+            !deauth_detector_send_bound(ctx, legacy_command)) {
+            watch->legacy_retry_pending = false;
+            watch->phase = DETECTOR_WATCH_ERROR;
+            watch->remote_state_unknown = true;
+            snprintf(watch->error, sizeof(watch->error),
+                     "Legacy detector retry could not be confirmed; remote state unknown");
+            ctx->deauth_detector_task_active = false;
+        } else {
+            snprintf(ctx->deauth_detector_command,
+                     sizeof(ctx->deauth_detector_command), "%s", legacy_command);
+            detector_watch_begin_start(watch, ctx->deauth_detector_selected_mode);
+            ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+            ctx->deauth_detector_watch_started_us = 0;
+        }
+        bsp_display_lock(0);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+        return;
+    }
+    bool start_confirmed = before == DETECTOR_WATCH_STARTING &&
+                           watch->phase == DETECTOR_WATCH_RUNNING;
+    if (start_confirmed) {
+        ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+        ctx->deauth_detector_watch_started_us = 0;
+        bsp_display_lock(0);
+        detector_forensic_begin_session(
+            &ctx->deauth_forensic, ctx->deauth_forensic_rows,
+            DETECTOR_FORENSIC_CAPACITY, ctx->deauth_detector_bound_tab,
+            ctx->deauth_detector_bound_port,
+            ctx->deauth_detector_bound_link_generation,
+            ctx->deauth_detector_command_generation, watch->scan_generation);
+        ctx->deauth_forensic_started_local_us = ctx->deauth_detector_phase_started_us;
+        ctx->deauth_forensic_ended_local_us = 0;
+        bsp_display_unlock();
+    }
+    if (watch->phase != before || watch->running != was_running || trace_status ||
+        defence_status ||
+        watch_status || watch->start_ack_seen != had_start_ack ||
+        watch->details_confirmed != had_details_confirmation) {
+        ctx->deauth_detector_running = watch->phase == DETECTOR_WATCH_RUNNING;
+        if (before == DETECTOR_WATCH_RUNNING && watch->phase == DETECTOR_WATCH_ERROR &&
+            watch->running && !ctx->deauth_detector_stop_requested) {
+            // JanOS confirmed a different watch set. Stop that session on its own UART.
+            detector_watch_emergency_stop(watch);
+            ctx->deauth_detector_stop_requested = true;
+            ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+            (void)deauth_detector_send_bound(ctx, "stop");
+        }
+        if (before == DETECTOR_WATCH_STARTING && watch->phase == DETECTOR_WATCH_ERROR &&
+            (watch->start_ack_seen || start_status) &&
+            !ctx->deauth_detector_stop_requested) {
+            detector_watch_emergency_stop(watch);
+            ctx->deauth_detector_stop_requested = true;
+            ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+            (void)deauth_detector_send_bound(ctx, "stop");
+        }
+        if (watch->phase == DETECTOR_WATCH_STOPPED ||
+            (watch->phase == DETECTOR_WATCH_ERROR && !watch->running &&
+             !ctx->deauth_detector_stop_requested)) {
+            ctx->deauth_detector_task_active = false;
+        }
+        bsp_display_lock(0);
+        if (start_confirmed) {
+            // Keep stopped observations for review; begin a confirmed session with an empty list.
+            ctx->deauth_entry_count = 0;
+            ctx->deauth_total_deauth = 0;
+            ctx->deauth_total_csa = 0;
+            ctx->deauth_detector_ui_dirty = false;
+            ctx->deauth_detector_last_ui_us = esp_timer_get_time();
+            ctx->deauth_detector_storage_message[0] = '\0';
+            ctx->deauth_detector_storage_error = false;
+            update_deauth_table(ctx);
+            if (ctx->deauth_detector_table)
+                lv_obj_scroll_to_y(ctx->deauth_detector_table, 0, LV_ANIM_OFF);
+        }
+        deauth_detector_render_status(ctx);
+        if (watch_status ||
+            watch->phase == DETECTOR_WATCH_STOPPED) deauth_detector_render_networks(ctx);
+        bsp_display_unlock();
+        return;
+    }
+    if (trace_status || defence_status) return;
+    if (watch->phase != DETECTOR_WATCH_RUNNING || ctx->deauth_detector_stop_requested ||
+        !ctx->deauth_entries) return;
+    deauth_entry_t entry = {0};
+    bool is_csa = parse_csa_line(line, &entry);
+    if (!is_csa) {
+        bool parsed = watch->details_confirmed
+                          ? parse_deauth_v2_line(line, &entry)
+                          : parse_deauth_line(line, &entry);
+        if (!parsed) return;
+    }
+    if (!detector_watch_accept_event(watch, entry.bssid)) return;
+    ESP_LOGI(TAG, "%s observed: CH%d %s (%s) RSSI=%d",
+             is_csa ? "CSA announcement" : "Deauth", entry.channel,
+             entry.ap_name, entry.bssid, entry.rssi);
+    if (!is_csa) alert_chime_play(ALERT_TONE_ALARM);
+    time_t wall = time(NULL);
+    struct tm local;
+    if (wall <= 0 || !localtime_r(&wall, &local) || local.tm_year + 1900 < 2024)
+        wall = 0;
+    uint64_t uptime_s = (uint64_t)(esp_timer_get_time() / 1000000LL);
+    bsp_display_lock(0);
+    if (!detector_history_add(ctx->deauth_entries, &ctx->deauth_entry_count,
+                              DEAUTH_DETECTOR_MAX_ENTRIES, &entry,
+                              (int64_t)wall, uptime_s)) {
+        bsp_display_unlock();
+        return;
+    }
+    if (is_csa) {
+        if (ctx->deauth_total_csa < UINT64_MAX) ctx->deauth_total_csa++;
+    } else if (ctx->deauth_total_deauth < UINT64_MAX) {
+        ctx->deauth_total_deauth++;
+    }
+    ctx->deauth_detector_ui_dirty = true;
+    bsp_display_unlock();
+}
+
+static void deauth_detector_poll(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_task_active) return;
+    if (!deauth_detector_link_ready(ctx)) {
+        ctx->deauth_detector_link_lost = true;
+        bsp_display_lock(0);
+        deauth_detector_disconnect_ui(ctx);
+        bsp_display_unlock();
+        deauth_detector_release_console(ctx);
+        return;
+    }
+    if (ctx->deauth_detector_selected_mode && ctx->detector_watch.scan_complete &&
+        ctx->detector_watch.scan_generation !=
+            atomic_load(&detector_scan_epoch[(size_t)ctx->deauth_detector_bound_tab])) {
+        if (ctx->deauth_detector_start_sent && !ctx->deauth_detector_stop_requested)
+            (void)deauth_detector_send_bound(ctx, "stop");
+        ctx->deauth_detector_task_active = false;
+        detector_watch_connection_lost(&ctx->detector_watch);
+        deauth_detector_set_error(ctx, "Detector selection invalidated by a new scan");
+        bsp_display_lock(0);
+        deauth_detector_render_networks(ctx);
+        bsp_display_unlock();
+        deauth_detector_release_console(ctx);
+        return;
+    }
+    if (!ctx->deauth_detector_start_sent) {
+        if (!deauth_detector_claim_console(ctx)) {
+            ctx->deauth_detector_task_active = false;
+            deauth_detector_set_error(ctx, "Detector UART console unavailable");
+            deauth_detector_release_console(ctx);
+            return;
+        }
+        if (!deauth_detector_send_bound(ctx, ctx->deauth_detector_command)) {
+            ctx->deauth_detector_task_active = false;
+            ctx->detector_watch.remote_state_unknown = true;
+            deauth_detector_set_error(ctx,
+                "Detector command write incomplete; remote state unknown");
+            deauth_detector_release_console(ctx);
+            return;
+        }
+        ctx->deauth_detector_start_sent = true;
+        ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+        return;
+    }
+    char bytes[256];
+    int length = transport_read_bytes_tab(ctx->deauth_detector_bound_tab,
+                                          ctx->deauth_detector_bound_port, bytes,
+                                          sizeof(bytes), pdMS_TO_TICKS(100));
+    for (int i = 0; i < length && ctx->deauth_detector_task_active; ++i) {
+        char c = bytes[i];
+        if (c == '\r' || c == '\n') {
+            if (ctx->deauth_detector_line_pos > 0 && !ctx->deauth_detector_line_overflow) {
+                ctx->deauth_detector_line[ctx->deauth_detector_line_pos] = '\0';
+                deauth_detector_process_line(ctx, ctx->deauth_detector_line);
+            }
+            ctx->deauth_detector_line_pos = 0;
+            ctx->deauth_detector_line_overflow = false;
+        } else if (!ctx->deauth_detector_line_overflow &&
+                   ctx->deauth_detector_line_pos < (int)sizeof(ctx->deauth_detector_line) - 1) {
+            ctx->deauth_detector_line[ctx->deauth_detector_line_pos++] = c;
+        } else {
+            ctx->deauth_detector_line_overflow = true;
+        }
+    }
+    int64_t now = esp_timer_get_time();
+    if (ctx->detector_watch.phase == DETECTOR_WATCH_STARTING &&
+        ctx->deauth_detector_watch_started_us > 0 &&
+        now - ctx->deauth_detector_watch_started_us > 5000000) {
+        detector_watch_watch_timeout(&ctx->detector_watch);
+        detector_watch_emergency_stop(&ctx->detector_watch);
+        ctx->deauth_detector_running = false;
+        ctx->deauth_detector_stop_requested = true;
+        ctx->deauth_detector_phase_started_us = now;
+        (void)deauth_detector_send_bound(ctx, "stop");
+        bsp_display_lock(0);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+    }
+    if (ctx->detector_watch.phase == DETECTOR_WATCH_STARTING &&
+        ctx->deauth_detector_watch_started_us == 0 &&
+        now - ctx->deauth_detector_phase_started_us > 30000000) {
+        detector_watch_timeout(&ctx->detector_watch);
+        ctx->deauth_detector_stop_requested = true;
+        ctx->deauth_detector_phase_started_us = now;
+        (void)deauth_detector_send_bound(ctx, "stop");
+        bsp_display_lock(0);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+    }
+    if (ctx->deauth_detector_stop_requested &&
+        now - ctx->deauth_detector_phase_started_us > 5000000) {
+        if (ctx->detector_watch.phase == DETECTOR_WATCH_STOPPING ||
+            ctx->detector_watch.phase == DETECTOR_WATCH_ERROR)
+            detector_watch_stop_unconfirmed(&ctx->detector_watch);
+        ctx->deauth_detector_task_active = false;
+        bsp_display_lock(0);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+    }
+    bsp_display_lock(0);
+    if (ctx->deauth_detector_ui_dirty &&
+        (now - ctx->deauth_detector_last_ui_us >= 250000 ||
+         !ctx->deauth_detector_task_active)) {
+        update_deauth_table(ctx);
+        deauth_forensic_render_summary(ctx);
+        ctx->deauth_detector_ui_dirty = false;
+        ctx->deauth_detector_last_ui_us = now;
+    }
+    bsp_display_unlock();
+    if (!ctx->deauth_detector_task_active) deauth_detector_release_console(ctx);
+}
+
+static void deauth_detector_task(void *arg)
+{
+    tab_context_t *ctx = (tab_context_t *)arg;
+    ESP_LOGI(TAG, "[%s] Detector session started on port %d",
+             tab_transport_name(ctx->deauth_detector_bound_tab),
+             ctx->deauth_detector_bound_port);
+    while (ctx && ctx->deauth_detector_task_active) {
+        deauth_detector_poll(ctx);
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (ctx) {
+        deauth_detector_release_console(ctx);
+        ctx->deauth_detector_task = NULL;
+        bsp_display_lock(0);
+        deauth_detector_render_status(ctx);
+        bsp_display_unlock();
+    }
     vTaskDelete(NULL);
 }
 
 // Start button callback
 static void deauth_detector_start_cb(lv_event_t *e)
 {
-    (void)e;
-    if (deauth_detector_running) return;
-
-    ESP_LOGI(TAG, "Starting deauth detector");
-    uart_send_command_for_tab("deauth_detector");
-
-    deauth_detector_running = true;
-
-    // Also mark in context
-    tab_context_t *ctx = get_current_ctx();
-    if (ctx) {
-        ctx->deauth_detector_running = true;
+    tab_context_t *ctx = e ? lv_event_get_user_data(e) : get_current_ctx();
+    if (!ctx || ctx->deauth_detector_task_active || ctx->deauth_detector_scan_active ||
+        ctx->detector_watch.remote_state_unknown ||
+        ctx->deauth_detector_task || ctx->deauth_detector_scan_task || !ctx->deauth_entries ||
+        !ctx->detector_watch.networks) return;
+    tab_id_t tab = tab_id_for_ctx(ctx);
+    if (!ctx->deauth_detector_selected_mode) {
+        ctx->deauth_detector_bound_tab = tab;
+        ctx->deauth_detector_bound_port = uart_port_for_tab(tab);
+        ctx->deauth_detector_link_lost = false;
+        ctx->deauth_detector_bound_link_generation =
+            tab == TAB_USB ? atomic_load(&sta_mac_usb_generation) : 0;
     }
-
-    xTaskCreate(deauth_detector_task, "deauth_det", 4096, (void*)ctx, 5, &deauth_detector_task_handle);
-
-    // Update button states
-    lv_obj_add_state(deauth_start_btn, LV_STATE_DISABLED);
-    lv_obj_clear_state(deauth_stop_btn, LV_STATE_DISABLED);
+    if (!deauth_detector_link_ready(ctx)) {
+        deauth_detector_set_error(ctx, "Detector UART connection unavailable");
+        return;
+    }
+    uint32_t generation = atomic_load(&detector_scan_epoch[(size_t)tab]);
+    bool defence = ctx->deauth_detector_defence_enabled;
+    bool trace = ctx->deauth_detector_trace_enabled || defence;
+    if (!detector_watch_build_mode_command(&ctx->detector_watch,
+                                           ctx->deauth_detector_selected_mode,
+                                           generation, trace, defence,
+                                           ctx->deauth_detector_pmkid_enabled,
+                                           ctx->deauth_detector_command,
+                                           sizeof(ctx->deauth_detector_command))) {
+        deauth_detector_set_error(ctx, defence
+            ? "Select protected networks first"
+            : "Select BSSID from a fresh completed JanOS scan");
+        return;
+    }
+    if (++ctx->deauth_detector_command_generation == 0)
+        ++ctx->deauth_detector_command_generation;
+    detector_watch_begin_start_v2_mode(&ctx->detector_watch,
+                                       ctx->deauth_detector_selected_mode,
+                                       trace, defence,
+                                       ctx->deauth_detector_pmkid_enabled);
+    ctx->deauth_detector_watch_started_us = 0;
+    ctx->deauth_detector_start_sent = false;
+    ctx->deauth_detector_stop_requested = false;
+    ctx->deauth_detector_line_pos = 0;
+    ctx->deauth_detector_line_overflow = false;
+    ctx->deauth_detector_ui_dirty = false;
+    ctx->deauth_detector_task_active = true;
+    ctx->deauth_detector_running = false; // Only JanOS success changes this.
+    if (xTaskCreate(deauth_detector_task, "deauth_det", 6144, ctx, 5,
+                    &ctx->deauth_detector_task) != pdPASS) {
+        ctx->deauth_detector_task_active = false;
+        ctx->deauth_detector_task = NULL;
+        deauth_detector_set_error(ctx, "Could not create detector monitor task");
+    }
+    deauth_detector_render_status(ctx);
 }
 
-// Stop button callback
+static void deauth_detector_request_stop(tab_context_t *ctx)
+{
+    if (!ctx) return;
+    if (ctx->deauth_detector_scan_active) {
+        if (ctx->deauth_detector_scan_sent) (void)deauth_detector_send_bound(ctx, "stop");
+        ctx->deauth_detector_scan_active = false;
+        deauth_detector_set_error(ctx, "Detector scan cancelled");
+    } else if (ctx->deauth_detector_task_active && !ctx->deauth_detector_stop_requested) {
+        if (!ctx->deauth_detector_start_sent) {
+            ctx->deauth_detector_task_active = false;
+            detector_watch_stop(&ctx->detector_watch);
+        } else {
+            ctx->deauth_detector_stop_requested = true;
+            detector_watch_begin_stop(&ctx->detector_watch);
+            ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+            if (!deauth_detector_send_bound(ctx, "stop")) {
+                ctx->deauth_detector_task_active = false;
+                ctx->detector_watch.remote_state_unknown = true;
+                deauth_detector_set_error(ctx, "Stop could not be sent on detector UART");
+            }
+        }
+    } else if (ctx->detector_watch.remote_state_unknown &&
+               !ctx->deauth_detector_task_active && !ctx->deauth_detector_task) {
+        if (!deauth_detector_bound_transport_available(ctx)) {
+            deauth_detector_set_error(
+                ctx, "Bound detector transport unavailable; Stop retry not sent");
+        } else {
+            // A physical reconnect may restore the exact captured Grove/MBus
+            // transport. USB additionally requires the captured generation,
+            // so a different USB connection cannot receive this session's Stop.
+            ctx->deauth_detector_link_lost = false;
+            if (!deauth_detector_claim_console(ctx) ||
+                !deauth_detector_send_bound(ctx, "stop")) {
+                deauth_detector_release_console(ctx);
+                deauth_detector_set_error(ctx, "Stop retry could not be sent on detector UART");
+            } else {
+                detector_watch_begin_stop(&ctx->detector_watch);
+                ctx->deauth_detector_stop_requested = true;
+                ctx->deauth_detector_start_sent = true;
+                ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+                ctx->deauth_detector_task_active = true;
+                if (xTaskCreate(deauth_detector_task, "deauth_det", 6144, ctx, 5,
+                                &ctx->deauth_detector_task) != pdPASS) {
+                    ctx->deauth_detector_task_active = false;
+                    ctx->deauth_detector_task = NULL;
+                    deauth_detector_release_console(ctx);
+                    deauth_detector_set_error(ctx,
+                                              "Cannot monitor Stop retry on detector UART");
+                }
+            }
+        }
+    }
+    deauth_detector_render_status(ctx);
+}
+
+// Stop always targets the connection that started this detector session.
 static void deauth_detector_stop_cb(lv_event_t *e)
 {
-    (void)e;
-    if (!deauth_detector_running) return;
+    tab_context_t *ctx = e ? lv_event_get_user_data(e) : get_current_ctx();
+    deauth_detector_request_stop(ctx);
+}
 
-    ESP_LOGI(TAG, "Stopping deauth detector");
-    uart_send_command_for_tab("stop");
+typedef struct {
+    tab_context_t *ctx;
+    tab_id_t tab;
+    int count;
+    deauth_entry_t entries[];
+} detector_export_job_t;
 
-    deauth_detector_running = false;
-
-    // Also clear in context
-    tab_context_t *stop_ctx = get_current_ctx();
-    if (stop_ctx) {
-        stop_ctx->deauth_detector_running = false;
+static void deauth_detector_export_task(void *arg)
+{
+    detector_export_job_t *job = (detector_export_job_t *)arg;
+    char path[160] = "";
+    char error[120] = "";
+    struct stat sd_stat;
+    bool saved = false;
+    while (atomic_flag_test_and_set_explicit(&detector_sd_export_probe_lock,
+                                              memory_order_acquire))
+        vTaskDelay(pdMS_TO_TICKS(10));
+    if (stat("/sdcard", &sd_stat) != 0 || !S_ISDIR(sd_stat.st_mode)) {
+        snprintf(error, sizeof(error), "Tab5 SD card is not mounted");
+    } else if (!observer_ensure_dir("/sdcard/lab", error, sizeof(error)) ||
+               !observer_ensure_dir("/sdcard/lab/detector", error, sizeof(error))) {
+        // Keep the directory error visible in the detector page.
+    } else {
+        char stamp[24] = "uptime";
+        time_t wall = time(NULL);
+        struct tm local;
+        if (wall > 0 && localtime_r(&wall, &local) && local.tm_year + 1900 >= 2024)
+            strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
+        int length = snprintf(path, sizeof(path),
+                              "/sdcard/lab/detector/detector_%s_%s_%llu.csv",
+                              tab_transport_name(job->tab), stamp,
+                              (unsigned long long)(esp_timer_get_time()));
+        if (length < 0 || length >= (int)sizeof(path)) {
+            snprintf(error, sizeof(error), "Detector CSV path is too long");
+            path[0] = '\0';
+        } else {
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (fd < 0) {
+                snprintf(error, sizeof(error), "Cannot create CSV: %s", strerror(errno));
+            } else {
+                FILE *file = fdopen(fd, "w");
+                if (!file) {
+                    snprintf(error, sizeof(error), "Cannot open CSV stream: %s", strerror(errno));
+                    close(fd);
+                } else {
+                    bool wrote = detector_history_write_csv(file, job->entries, job->count);
+                    if (wrote) wrote = fflush(file) == 0;
+                    if (wrote) {
+                        int file_fd = fileno(file);
+                        wrote = file_fd >= 0 && fsync(file_fd) == 0;
+                    }
+                    if (!wrote)
+                        snprintf(error, sizeof(error), "CSV write failed: %s", strerror(errno));
+                    if (fclose(file) != 0) {
+                        wrote = false;
+                        snprintf(error, sizeof(error), "CSV close failed: %s", strerror(errno));
+                    }
+                    saved = wrote;
+                }
+                if (!saved) (void)remove(path); // Remove an incomplete new file only.
+            }
+        }
     }
-
-    if (deauth_detector_task_handle != NULL) {
-        vTaskDelay(pdMS_TO_TICKS(100));
-        deauth_detector_task_handle = NULL;
+    atomic_flag_clear_explicit(&detector_sd_export_probe_lock, memory_order_release);
+    bsp_display_lock(0);
+    job->ctx->deauth_detector_export_active = false;
+    job->ctx->deauth_detector_storage_error = !saved;
+    if (saved) {
+        snprintf(job->ctx->deauth_detector_storage_message,
+                 sizeof(job->ctx->deauth_detector_storage_message),
+                 "Saved snapshot of %d groups to Tab5 SD: %s", job->count, path);
+    } else {
+        snprintf(job->ctx->deauth_detector_storage_message,
+                 sizeof(job->ctx->deauth_detector_storage_message),
+                 "Save failed: %s", error[0] ? error : "unknown SD error");
     }
+    deauth_detector_render_storage_status(job->ctx);
+    bsp_display_unlock();
+    free(job);
+    vTaskDelete(NULL);
+}
 
-    // Update button states
-    lv_obj_clear_state(deauth_start_btn, LV_STATE_DISABLED);
-    lv_obj_add_state(deauth_stop_btn, LV_STATE_DISABLED);
+static void deauth_detector_save_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = e ? lv_event_get_user_data(e) : get_current_ctx();
+    if (!ctx || !ctx->deauth_entries || ctx->deauth_entry_count <= 0 ||
+        ctx->deauth_detector_export_active) return;
+    size_t bytes = sizeof(detector_export_job_t) +
+                   (size_t)ctx->deauth_entry_count * sizeof(deauth_entry_t);
+    detector_export_job_t *job = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    if (!job) {
+        ctx->deauth_detector_storage_error = true;
+        snprintf(ctx->deauth_detector_storage_message,
+                 sizeof(ctx->deauth_detector_storage_message),
+                 "Save failed: not enough memory for snapshot");
+        deauth_detector_render_storage_status(ctx);
+        return;
+    }
+    job->ctx = ctx;
+    job->tab = tab_id_for_ctx(ctx);
+    job->count = ctx->deauth_entry_count;
+    memcpy(job->entries, ctx->deauth_entries,
+           (size_t)job->count * sizeof(deauth_entry_t));
+    ctx->deauth_detector_export_active = true;
+    ctx->deauth_detector_storage_error = false;
+    snprintf(ctx->deauth_detector_storage_message,
+             sizeof(ctx->deauth_detector_storage_message),
+             "Saving %d groups to Tab5 SD...", job->count);
+    deauth_detector_render_storage_status(ctx);
+    if (xTaskCreate(deauth_detector_export_task, "det_csv", 6144, job, 3,
+                    NULL) != pdPASS) {
+        ctx->deauth_detector_export_active = false;
+        ctx->deauth_detector_storage_error = true;
+        snprintf(ctx->deauth_detector_storage_message,
+                 sizeof(ctx->deauth_detector_storage_message),
+                 "Save failed: could not start SD writer");
+        deauth_detector_render_storage_status(ctx);
+        free(job);
+    }
+}
+
+static void deauth_detector_clear_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = e ? lv_event_get_user_data(e) : get_current_ctx();
+    if (!ctx || !ctx->deauth_entries || ctx->deauth_entry_count == 0) return;
+    ctx->deauth_entry_count = 0;
+    ctx->deauth_total_deauth = 0;
+    ctx->deauth_total_csa = 0;
+    ctx->deauth_detector_ui_dirty = false;
+    ctx->deauth_detector_storage_error = false;
+    snprintf(ctx->deauth_detector_storage_message,
+             sizeof(ctx->deauth_detector_storage_message), "List cleared");
+    update_deauth_table(ctx);
+    if (ctx->deauth_detector_table)
+        lv_obj_scroll_to_y(ctx->deauth_detector_table, 0, LV_ANIM_OFF);
+}
+
+static void deauth_detector_picker_done_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->deauth_detector_picker_overlay ||
+        ctx->detector_watch.phase != DETECTOR_WATCH_READY ||
+        !ctx->detector_watch.scan_complete ||
+        ctx->detector_watch.selected_count < 1 ||
+        ctx->deauth_detector_scan_active || ctx->deauth_detector_scan_task) return;
+    deauth_detector_picker_close(ctx);
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_picker_cancel_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    if (ctx->deauth_detector_task_active || ctx->detector_watch.remote_state_unknown) {
+        deauth_detector_picker_close(ctx);
+        deauth_detector_render_status(ctx);
+        return;
+    }
+    if (ctx->deauth_detector_scan_active) deauth_detector_request_stop(ctx);
+    deauth_detector_picker_close(ctx);
+    ctx->deauth_detector_selected_mode = false;
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_trace_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->deauth_detector_trace_checkbox) return;
+    const detector_watch_session_t *watch = &ctx->detector_watch;
+    bool frozen = ctx->deauth_detector_task_active ||
+                  ctx->deauth_detector_defence_enabled || watch->remote_state_unknown ||
+                  watch->phase == DETECTOR_WATCH_STARTING ||
+                  watch->phase == DETECTOR_WATCH_RUNNING ||
+                  watch->phase == DETECTOR_WATCH_STOPPING;
+    if (!frozen) {
+        ctx->deauth_detector_trace_enabled =
+            lv_obj_has_state(ctx->deauth_detector_trace_checkbox, LV_STATE_CHECKED);
+    }
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_pmkid_close(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_pmkid_overlay) return;
+    lv_obj_del(ctx->deauth_detector_pmkid_overlay);
+    ctx->deauth_detector_pmkid_overlay = NULL;
+}
+
+static void deauth_detector_pmkid_cancel_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx) return;
+    ctx->deauth_detector_pmkid_enabled = false;
+    deauth_detector_pmkid_close(ctx);
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_pmkid_confirm_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->deauth_detector_defence_enabled ||
+        ctx->deauth_detector_task_active || ctx->detector_watch.remote_state_unknown)
+        return;
+    ctx->deauth_detector_pmkid_enabled = true;
+    deauth_detector_pmkid_close(ctx);
+    deauth_detector_render_status(ctx);
+}
+
+static bool deauth_detector_pmkid_warning_open(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_detector_page) return false;
+    if (ctx->deauth_detector_pmkid_overlay) return true;
+    lv_obj_t *container = lv_obj_get_parent(ctx->deauth_detector_page);
+    if (!container) return false;
+    lv_obj_t *overlay = lv_obj_create(container);
+    ctx->deauth_detector_pmkid_overlay = overlay;
+    style_modal_overlay(overlay, LV_OPA_50);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_move_foreground(overlay);
+    lv_obj_t *popup = lv_obj_create(overlay);
+    lv_obj_set_size(popup, popup_clamp_w(650), popup_clamp_h(330));
+    lv_obj_center(popup);
+    style_popup_card(popup, 16, COLOR_MATERIAL_AMBER);
+    lv_obj_set_style_bg_color(popup, ui_card_color(), 0);
+    lv_obj_set_flex_flow(popup, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(popup, 14, 0);
+
+    lv_obj_t *title = lv_label_create(popup);
+    lv_label_set_text(title, "Enable PMKID Lab?");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(title, COLOR_MATERIAL_AMBER, 0);
+    lv_obj_t *warning = lv_label_create(popup);
+    lv_label_set_text(warning,
+        "PMKID Lab is experimental. Legitimate joins are indistinguishable from harvesting at this layer. "
+        "Enable it only for controlled networks in a controlled RF laboratory. This is evidence and deception, not attack prevention.");
+    lv_obj_set_width(warning, lv_pct(100));
+    lv_label_set_long_mode(warning, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(warning, ui_text_color(), 0);
+
+    lv_obj_t *actions = lv_obj_create(popup);
+    lv_obj_set_size(actions, lv_pct(100), 52);
+    lv_obj_set_style_bg_opa(actions, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(actions, 0, 0);
+    lv_obj_set_style_pad_all(actions, 0, 0);
+    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(actions, 12, 0);
+    lv_obj_t *cancel = lv_btn_create(actions);
+    lv_obj_set_size(cancel, 120, 44);
+    lv_obj_set_style_bg_color(cancel, lv_color_hex(0x4A4A4A), 0);
+    lv_obj_add_event_cb(cancel, deauth_detector_pmkid_cancel_cb,
+                        LV_EVENT_CLICKED, ctx);
+    lv_obj_t *cancel_label = lv_label_create(cancel);
+    lv_label_set_text(cancel_label, "Cancel");
+    lv_obj_center(cancel_label);
+    lv_obj_t *confirm = lv_btn_create(actions);
+    lv_obj_set_size(confirm, 190, 44);
+    lv_obj_set_style_bg_color(confirm, COLOR_MATERIAL_AMBER, 0);
+    lv_obj_add_event_cb(confirm, deauth_detector_pmkid_confirm_cb,
+                        LV_EVENT_CLICKED, ctx);
+    lv_obj_t *confirm_label = lv_label_create(confirm);
+    lv_label_set_text(confirm_label, "Enable PMKID Lab");
+    lv_obj_center(confirm_label);
+    return true;
+}
+
+static void deauth_detector_defence_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->deauth_detector_defence_checkbox) return;
+    const detector_watch_session_t *watch = &ctx->detector_watch;
+    bool frozen = ctx->deauth_detector_task_active || watch->remote_state_unknown ||
+                  watch->phase == DETECTOR_WATCH_STARTING ||
+                  watch->phase == DETECTOR_WATCH_RUNNING ||
+                  watch->phase == DETECTOR_WATCH_STOPPING;
+    if (frozen) {
+        deauth_detector_render_status(ctx);
+        return;
+    }
+    bool enabled = lv_obj_has_state(ctx->deauth_detector_defence_checkbox,
+                                    LV_STATE_CHECKED);
+    ctx->deauth_detector_defence_enabled = enabled;
+    if (!enabled) {
+        ctx->deauth_detector_pmkid_enabled = false;
+        deauth_detector_pmkid_close(ctx);
+    } else {
+        ctx->deauth_detector_trace_enabled = true;
+        if (!ctx->deauth_detector_selected_mode) {
+            ctx->deauth_detector_selected_mode = true;
+            deauth_detector_render_status(ctx);
+            deauth_detector_scan_cb(e);
+            return;
+        }
+    }
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_pmkid_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->deauth_detector_pmkid_checkbox) return;
+    if (!ctx->deauth_detector_defence_enabled || ctx->deauth_detector_task_active ||
+        ctx->detector_watch.remote_state_unknown) {
+        deauth_detector_render_status(ctx);
+        return;
+    }
+    bool checked = lv_obj_has_state(ctx->deauth_detector_pmkid_checkbox,
+                                    LV_STATE_CHECKED);
+    if (!checked) {
+        ctx->deauth_detector_pmkid_enabled = false;
+        deauth_detector_pmkid_close(ctx);
+        deauth_detector_render_status(ctx);
+        return;
+    }
+    lv_obj_clear_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_CHECKED);
+    ctx->deauth_detector_pmkid_enabled = false;
+    if (!deauth_detector_pmkid_warning_open(ctx))
+        deauth_detector_set_error(ctx, "Could not open PMKID Lab confirmation");
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_forensic_close_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = e ? lv_event_get_user_data(e) : NULL;
+    if (!ctx || !ctx->deauth_forensic_evidence_overlay) return;
+    lv_obj_del(ctx->deauth_forensic_evidence_overlay);
+    ctx->deauth_forensic_evidence_overlay = NULL;
+    ctx->deauth_forensic_evidence_list = NULL;
+    ctx->deauth_forensic_bssid_dropdown = NULL;
+    ctx->deauth_forensic_da_dropdown = NULL;
+    ctx->deauth_forensic_reason_dropdown = NULL;
+    ctx->deauth_forensic_frame_dropdown = NULL;
+}
+
+static void deauth_forensic_filter_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    lv_obj_t *target = lv_event_get_target(e);
+    if (!ctx || !target) return;
+    char selected[48] = {0};
+    lv_dropdown_get_selected_str(target, selected, sizeof(selected));
+    if (target == ctx->deauth_forensic_bssid_dropdown) {
+        snprintf(ctx->deauth_forensic_filter_bssid,
+                 sizeof(ctx->deauth_forensic_filter_bssid), "%s",
+                 !strcmp(selected, "All BSSIDs") ? "" : selected);
+    } else if (target == ctx->deauth_forensic_da_dropdown) {
+        snprintf(ctx->deauth_forensic_filter_da,
+                 sizeof(ctx->deauth_forensic_filter_da), "%s",
+                 !strcmp(selected, "All recipients") ? "" : selected);
+    } else if (target == ctx->deauth_forensic_reason_dropdown) {
+        ctx->deauth_forensic_filter_reason_unknown = !strcmp(selected, "Unknown");
+        ctx->deauth_forensic_filter_reason = !strncmp(selected, "Reason ", 7)
+            ? atoi(selected + 7) : -1;
+    } else if (target == ctx->deauth_forensic_frame_dropdown) {
+        ctx->deauth_forensic_filter_frame = !strcmp(selected, "Deauth")
+            ? DETECTOR_FORENSIC_DEAUTH : !strcmp(selected, "Disassoc")
+            ? DETECTOR_FORENSIC_DISASSOC : -1;
+    }
+    deauth_forensic_render_evidence(ctx);
+}
+
+static void deauth_forensic_append_option(char *options, size_t capacity,
+                                          const char *value)
+{
+    if (!options || !capacity || !value || !value[0]) return;
+    size_t used = strlen(options);
+    if (used >= capacity - 1) return;
+    snprintf(options + used, capacity - used, "%s%s", used ? "\n" : "", value);
+}
+
+static bool deauth_forensic_restore_option(lv_obj_t *dropdown, const char *value)
+{
+    if (!dropdown || !value || !value[0]) return false;
+    int32_t index = lv_dropdown_get_option_index(dropdown, value);
+    if (index < 0) return false;
+    lv_dropdown_set_selected(dropdown, (uint32_t)index);
+    return true;
+}
+
+static void deauth_forensic_refresh_filter_options(tab_context_t *ctx)
+{
+    if (!ctx || !ctx->deauth_forensic_bssid_dropdown ||
+        !ctx->deauth_forensic_da_dropdown || !ctx->deauth_forensic_reason_dropdown)
+        return;
+    const size_t mac_options_capacity = 2600;
+    const size_t reason_options_capacity = 1800;
+    char *bssid_options = heap_caps_calloc(mac_options_capacity, 1, MALLOC_CAP_SPIRAM);
+    char *da_options = heap_caps_calloc(mac_options_capacity, 1, MALLOC_CAP_SPIRAM);
+    char *reason_options = heap_caps_calloc(reason_options_capacity, 1, MALLOC_CAP_SPIRAM);
+    if (bssid_options) snprintf(bssid_options, mac_options_capacity, "All BSSIDs");
+    if (da_options) snprintf(da_options, mac_options_capacity, "All recipients");
+    if (reason_options)
+        snprintf(reason_options, reason_options_capacity, "All reasons\nUnknown");
+    const detector_forensic_session_t *session = &ctx->deauth_forensic;
+    for (size_t i = 0; i < session->count; ++i) {
+        bool bssid_seen = false, da_seen = false, reason_seen = false;
+        for (size_t j = 0; j < i; ++j) {
+            if (!strcmp(session->rows[j].bssid, session->rows[i].bssid)) bssid_seen = true;
+            if (!strcmp(session->rows[j].da, session->rows[i].da)) da_seen = true;
+            if (session->rows[i].reason_known && session->rows[j].reason_known &&
+                session->rows[j].reason == session->rows[i].reason) reason_seen = true;
+        }
+        if (bssid_options && !bssid_seen)
+            deauth_forensic_append_option(bssid_options, mac_options_capacity,
+                                          session->rows[i].bssid);
+        if (da_options && !da_seen)
+            deauth_forensic_append_option(da_options, mac_options_capacity,
+                                          session->rows[i].da);
+        if (reason_options && session->rows[i].reason_known && !reason_seen) {
+            char reason[24];
+            snprintf(reason, sizeof(reason), "Reason %u", session->rows[i].reason);
+            deauth_forensic_append_option(reason_options, reason_options_capacity, reason);
+        }
+    }
+    lv_dropdown_set_options(ctx->deauth_forensic_bssid_dropdown,
+                            bssid_options ? bssid_options : "All BSSIDs");
+    lv_dropdown_set_options(ctx->deauth_forensic_da_dropdown,
+                            da_options ? da_options : "All recipients");
+    lv_dropdown_set_options(ctx->deauth_forensic_reason_dropdown,
+                            reason_options ? reason_options : "All reasons\nUnknown");
+    if (ctx->deauth_forensic_filter_bssid[0] &&
+        !deauth_forensic_restore_option(ctx->deauth_forensic_bssid_dropdown,
+                                        ctx->deauth_forensic_filter_bssid))
+        ctx->deauth_forensic_filter_bssid[0] = '\0';
+    if (ctx->deauth_forensic_filter_da[0] &&
+        !deauth_forensic_restore_option(ctx->deauth_forensic_da_dropdown,
+                                        ctx->deauth_forensic_filter_da))
+        ctx->deauth_forensic_filter_da[0] = '\0';
+    if (ctx->deauth_forensic_filter_reason_unknown) {
+        if (!deauth_forensic_restore_option(ctx->deauth_forensic_reason_dropdown,
+                                            "Unknown"))
+            ctx->deauth_forensic_filter_reason_unknown = false;
+    } else if (ctx->deauth_forensic_filter_reason >= 0) {
+        char selected_reason[24];
+        snprintf(selected_reason, sizeof(selected_reason), "Reason %d",
+                 ctx->deauth_forensic_filter_reason);
+        if (!deauth_forensic_restore_option(ctx->deauth_forensic_reason_dropdown,
+                                            selected_reason))
+            ctx->deauth_forensic_filter_reason = -1;
+    }
+    if (bssid_options) heap_caps_free(bssid_options);
+    if (da_options) heap_caps_free(da_options);
+    if (reason_options) heap_caps_free(reason_options);
+}
+
+static void deauth_forensic_open_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->deauth_detector_page || ctx->deauth_forensic_evidence_overlay)
+        return;
+    ctx->deauth_forensic_filter_bssid[0] = '\0';
+    ctx->deauth_forensic_filter_da[0] = '\0';
+    ctx->deauth_forensic_filter_reason = -1;
+    ctx->deauth_forensic_filter_reason_unknown = false;
+    ctx->deauth_forensic_filter_frame = -1;
+
+    lv_obj_t *container = lv_obj_get_parent(ctx->deauth_detector_page);
+    if (!container) return;
+    lv_obj_t *overlay = lv_obj_create(container);
+    ctx->deauth_forensic_evidence_overlay = overlay;
+    style_modal_overlay(overlay, LV_OPA_60);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_FLOATING);
+    lv_obj_move_foreground(overlay);
+    lv_obj_t *popup = lv_obj_create(overlay);
+    lv_obj_set_size(popup, popup_clamp_w(1080), popup_clamp_h(680));
+    lv_obj_center(popup);
+    style_popup_card(popup, 14, COLOR_MATERIAL_BLUE);
+    lv_obj_set_style_bg_color(popup, ui_panel_color(), 0);
+    lv_obj_set_flex_flow(popup, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(popup, 10, 0);
+
+    lv_obj_t *header = lv_obj_create(popup);
+    lv_obj_set_size(header, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(header, 0, 0);
+    lv_obj_set_style_pad_all(header, 0, 0);
+    lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *title = lv_label_create(header);
+    lv_label_set_text(title, "Forensic evidence");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(title, ui_text_color(), 0);
+    lv_obj_t *close = lv_btn_create(header);
+    lv_obj_set_size(close, 100, 42);
+    style_neutral_button(close);
+    lv_obj_add_event_cb(close, deauth_forensic_close_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *close_label = lv_label_create(close);
+    lv_label_set_text(close_label, "Close");
+    lv_obj_center(close_label);
+
+    lv_obj_t *filters = lv_obj_create(popup);
+    lv_obj_set_size(filters, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(filters, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(filters, 0, 0);
+    lv_obj_set_style_pad_all(filters, 0, 0);
+    lv_obj_set_flex_flow(filters, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_column(filters, 8, 0);
+    lv_obj_set_style_pad_row(filters, 6, 0);
+    ctx->deauth_forensic_bssid_dropdown = lv_dropdown_create(filters);
+    lv_obj_set_width(ctx->deauth_forensic_bssid_dropdown, 210);
+    ctx->deauth_forensic_da_dropdown = lv_dropdown_create(filters);
+    lv_obj_set_width(ctx->deauth_forensic_da_dropdown, 210);
+    ctx->deauth_forensic_reason_dropdown = lv_dropdown_create(filters);
+    lv_obj_set_width(ctx->deauth_forensic_reason_dropdown, 160);
+    deauth_forensic_refresh_filter_options(ctx);
+    ctx->deauth_forensic_frame_dropdown = lv_dropdown_create(filters);
+    lv_obj_set_width(ctx->deauth_forensic_frame_dropdown, 150);
+    lv_dropdown_set_options(ctx->deauth_forensic_frame_dropdown,
+                            "All frames\nDeauth\nDisassoc");
+    lv_obj_add_event_cb(ctx->deauth_forensic_bssid_dropdown,
+                        deauth_forensic_filter_cb, LV_EVENT_VALUE_CHANGED, ctx);
+    lv_obj_add_event_cb(ctx->deauth_forensic_da_dropdown,
+                        deauth_forensic_filter_cb, LV_EVENT_VALUE_CHANGED, ctx);
+    lv_obj_add_event_cb(ctx->deauth_forensic_reason_dropdown,
+                        deauth_forensic_filter_cb, LV_EVENT_VALUE_CHANGED, ctx);
+    lv_obj_add_event_cb(ctx->deauth_forensic_frame_dropdown,
+                        deauth_forensic_filter_cb, LV_EVENT_VALUE_CHANGED, ctx);
+
+    lv_obj_t *note = lv_label_create(popup);
+    lv_label_set_text(note, "Evidence only - not transmitter attribution");
+    lv_obj_set_width(note, lv_pct(100));
+    lv_obj_set_style_text_color(note, ui_muted_color(), 0);
+    ctx->deauth_forensic_evidence_list = lv_obj_create(popup);
+    lv_obj_set_size(ctx->deauth_forensic_evidence_list, lv_pct(100), 0);
+    lv_obj_set_flex_grow(ctx->deauth_forensic_evidence_list, 1);
+    lv_obj_set_style_bg_opa(ctx->deauth_forensic_evidence_list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(ctx->deauth_forensic_evidence_list, 0, 0);
+    lv_obj_set_style_pad_all(ctx->deauth_forensic_evidence_list, 0, 0);
+    lv_obj_set_style_pad_row(ctx->deauth_forensic_evidence_list, 8, 0);
+    lv_obj_set_flex_flow(ctx->deauth_forensic_evidence_list, LV_FLEX_FLOW_COLUMN);
+    deauth_forensic_render_evidence(ctx);
+}
+
+static void deauth_detector_all_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || ctx->deauth_detector_defence_enabled ||
+        ctx->detector_watch.remote_state_unknown ||
+        ctx->deauth_detector_task_active || ctx->deauth_detector_scan_active ||
+        ctx->deauth_detector_task || ctx->deauth_detector_scan_task) return;
+    deauth_detector_picker_close(ctx);
+    if (!ctx->deauth_detector_defence_enabled)
+        ctx->deauth_detector_selected_mode = false;
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_selected_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (ctx && !ctx->detector_watch.remote_state_unknown &&
+        ctx->deauth_detector_selected_mode &&
+        ctx->detector_watch.scan_complete && !ctx->deauth_detector_scan_active &&
+        ctx->deauth_detector_task_active) {
+        (void)deauth_detector_picker_open(ctx);
+        return;
+    }
+    if (!ctx || ctx->detector_watch.remote_state_unknown ||
+        ctx->deauth_detector_task_active || ctx->deauth_detector_scan_active ||
+        ctx->deauth_detector_task || ctx->deauth_detector_scan_task) return;
+    ctx->deauth_detector_selected_mode = true;
+    deauth_detector_render_status(ctx);
+    deauth_detector_scan_cb(e); // Each entry into selected mode gets a fresh JanOS scan.
+}
+
+static void deauth_detector_scan_cb(lv_event_t *e)
+{
+    tab_context_t *ctx = lv_event_get_user_data(e);
+    if (!ctx || !ctx->deauth_detector_selected_mode ||
+        ctx->detector_watch.remote_state_unknown || ctx->deauth_detector_task_active ||
+        ctx->deauth_detector_scan_active || ctx->deauth_detector_task ||
+        ctx->deauth_detector_scan_task || !ctx->detector_watch.networks) return;
+    if (!deauth_detector_picker_open(ctx)) {
+        deauth_detector_set_error(ctx, "Could not open network selection");
+        return;
+    }
+    tab_id_t tab = tab_id_for_ctx(ctx);
+    ctx->deauth_detector_bound_tab = tab;
+    ctx->deauth_detector_bound_port = uart_port_for_tab(tab);
+    ctx->deauth_detector_link_lost = false;
+    ctx->deauth_detector_bound_link_generation =
+        tab == TAB_USB ? atomic_load(&sta_mac_usb_generation) : 0;
+    detector_watch_begin_scan(&ctx->detector_watch, 0);
+    ctx->deauth_detector_scan_sent = false;
+    ctx->deauth_detector_line_pos = 0;
+    ctx->deauth_detector_line_overflow = false;
+    ctx->deauth_detector_scan_active = true;
+    deauth_detector_render_networks(ctx);
+    if (xTaskCreate(deauth_detector_scan_task, "det_scan", 6144, ctx, 5,
+                    &ctx->deauth_detector_scan_task) != pdPASS) {
+        ctx->deauth_detector_scan_active = false;
+        ctx->deauth_detector_scan_task = NULL;
+        deauth_detector_set_error(ctx, "Could not create detector scan task");
+    }
+    deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_network_cb(lv_event_t *e)
+{
+    uintptr_t key = (uintptr_t)lv_event_get_user_data(e);
+    tab_id_t tab = (tab_id_t)(key & 3);
+    int index = (int)(key >> 2);
+    tab_context_t *ctx = get_ctx_for_tab(tab);
+    if (!ctx || ctx->detector_watch.remote_state_unknown ||
+        ctx->deauth_detector_task_active || ctx->deauth_detector_scan_active) return;
+    lv_obj_t *checkbox = lv_event_get_target(e);
+    bool selected = lv_obj_has_state(checkbox, LV_STATE_CHECKED);
+    if (detector_watch_select(&ctx->detector_watch, index, selected))
+        deauth_detector_render_status(ctx);
 }
 
 // Back button callback - hide page and show tiles
 static void deauth_detector_back_btn_event_cb(lv_event_t *e)
 {
-    (void)e;
-
-    // Stop detector if running
-    if (deauth_detector_running) {
-        uart_send_command_for_tab("stop");
-        deauth_detector_running = false;
-
-        // Also clear in context
-        tab_context_t *back_ctx = get_current_ctx();
-        if (back_ctx) {
-            back_ctx->deauth_detector_running = false;
-        }
-
-        if (deauth_detector_task_handle != NULL) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-            deauth_detector_task_handle = NULL;
-        }
-
-        // Sync button states after force-stop via Back
-        if (deauth_start_btn) lv_obj_clear_state(deauth_start_btn, LV_STATE_DISABLED);
-        if (deauth_stop_btn)  lv_obj_add_state(deauth_stop_btn, LV_STATE_DISABLED);
+    tab_context_t *ctx = e ? lv_event_get_user_data(e) : get_current_ctx();
+    if (!ctx) return;
+    if (ctx->deauth_forensic_evidence_overlay) {
+        lv_obj_del(ctx->deauth_forensic_evidence_overlay);
+        ctx->deauth_forensic_evidence_overlay = NULL;
+        ctx->deauth_forensic_evidence_list = NULL;
+        ctx->deauth_forensic_bssid_dropdown = NULL;
+        ctx->deauth_forensic_da_dropdown = NULL;
+        ctx->deauth_forensic_reason_dropdown = NULL;
+        ctx->deauth_forensic_frame_dropdown = NULL;
+        return;
+    }
+    deauth_detector_pmkid_close(ctx);
+    if (ctx->deauth_detector_task_active || ctx->deauth_detector_scan_active ||
+        ctx->detector_watch.remote_state_unknown) {
+        deauth_detector_request_stop(ctx);
+        return; // Keep the response/error visible until JanOS confirms Stop.
     }
 
-    tab_context_t *ctx = get_current_ctx();
+    deauth_detector_picker_close(ctx);
 
     // Hide deauth detector page
     if (ctx->deauth_detector_page) {
@@ -49288,6 +53727,8 @@ static void show_deauth_detector_page(void)
         return;
     }
 
+    if (!ctx) return;
+
     // Hide all other pages
     hide_all_pages(ctx);
 
@@ -49295,17 +53736,8 @@ static void show_deauth_detector_page(void)
     if (ctx->deauth_detector_page) {
         lv_obj_clear_flag(ctx->deauth_detector_page, LV_OBJ_FLAG_HIDDEN);
         ctx->current_visible_page = ctx->deauth_detector_page;
-        deauth_detector_page = ctx->deauth_detector_page;
-        // Sync button states with actual running state
-        if (deauth_start_btn && deauth_stop_btn) {
-            if (deauth_detector_running) {
-                lv_obj_add_state(deauth_start_btn, LV_STATE_DISABLED);
-                lv_obj_clear_state(deauth_stop_btn, LV_STATE_DISABLED);
-            } else {
-                lv_obj_clear_state(deauth_start_btn, LV_STATE_DISABLED);
-                lv_obj_add_state(deauth_stop_btn, LV_STATE_DISABLED);
-            }
-        }
+        deauth_detector_render_status(ctx);
+        deauth_detector_render_networks(ctx);
         ESP_LOGI(TAG, "Showing existing deauth detector page for tab %d", current_tab);
         return;
     }
@@ -49314,16 +53746,15 @@ static void show_deauth_detector_page(void)
 
     // Create page container inside tab container
     ctx->deauth_detector_page = lv_obj_create(container);
-    deauth_detector_page = ctx->deauth_detector_page;
-    lv_obj_set_size(deauth_detector_page, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(deauth_detector_page, lv_color_hex(0x1A1A1A), 0);
-    lv_obj_set_style_border_width(deauth_detector_page, 0, 0);
-    lv_obj_set_style_pad_all(deauth_detector_page, 10, 0);
-    lv_obj_set_flex_flow(deauth_detector_page, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(deauth_detector_page, 8, 0);
+    lv_obj_set_size(ctx->deauth_detector_page, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(ctx->deauth_detector_page, lv_color_hex(0x1A1A1A), 0);
+    lv_obj_set_style_border_width(ctx->deauth_detector_page, 0, 0);
+    lv_obj_set_style_pad_all(ctx->deauth_detector_page, 10, 0);
+    lv_obj_set_flex_flow(ctx->deauth_detector_page, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(ctx->deauth_detector_page, 8, 0);
 
-    // Header with back button, title, and start/stop buttons
-    lv_obj_t *header = lv_obj_create(deauth_detector_page);
+    // Header with title, mode selection, and start/stop buttons
+    lv_obj_t *header = lv_obj_create(ctx->deauth_detector_page);
     lv_obj_set_size(header, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(header, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(header, 0, 0);
@@ -49333,15 +53764,17 @@ static void show_deauth_detector_page(void)
     lv_obj_set_style_pad_column(header, 10, 0);
     lv_obj_clear_flag(header, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Left side: Back + Title
+    // Left side: Back + Title + modes; the mode group wraps below on narrow displays.
     lv_obj_t *left_cont = lv_obj_create(header);
-    lv_obj_set_size(left_cont, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_size(left_cont, 0, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(left_cont, 1);
     lv_obj_set_style_bg_opa(left_cont, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(left_cont, 0, 0);
     lv_obj_set_style_pad_all(left_cont, 0, 0);
-    lv_obj_set_flex_flow(left_cont, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_flow(left_cont, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(left_cont, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(left_cont, 10, 0);
+    lv_obj_set_style_pad_row(left_cont, 8, 0);
     lv_obj_clear_flag(left_cont, LV_OBJ_FLAG_SCROLLABLE);
 
     // Back button (arrow style)
@@ -49350,7 +53783,7 @@ static void show_deauth_detector_page(void)
     lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x333333), 0);
     lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x444444), LV_STATE_PRESSED);
     lv_obj_set_style_radius(back_btn, 8, 0);
-    lv_obj_add_event_cb(back_btn, deauth_detector_back_btn_event_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(back_btn, deauth_detector_back_btn_event_cb, LV_EVENT_CLICKED, ctx);
     app_keyboard_navigation_register_escape(back_btn);
 
     lv_obj_t *back_icon = lv_label_create(back_btn);
@@ -49364,7 +53797,7 @@ static void show_deauth_detector_page(void)
     lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(title, COLOR_MATERIAL_AMBER, 0);
 
-    // Right side: Start/Stop buttons
+    // Right side: history actions and detector controls
     lv_obj_t *btn_cont = lv_obj_create(header);
     lv_obj_set_size(btn_cont, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_opa(btn_cont, LV_OPA_TRANSP, 0);
@@ -49375,12 +53808,13 @@ static void show_deauth_detector_page(void)
     lv_obj_clear_flag(btn_cont, LV_OBJ_FLAG_SCROLLABLE);
 
     // Start button
-    deauth_start_btn = lv_btn_create(btn_cont);
+    lv_obj_t *deauth_start_btn = lv_btn_create(btn_cont);
+    ctx->deauth_detector_start_btn = deauth_start_btn;
     lv_obj_set_size(deauth_start_btn, 90, 40);
     lv_obj_set_style_bg_color(deauth_start_btn, COLOR_MATERIAL_GREEN, 0);
     lv_obj_set_style_bg_color(deauth_start_btn, lv_color_hex(0x555555), LV_STATE_DISABLED);
     lv_obj_set_style_radius(deauth_start_btn, 8, 0);
-    lv_obj_add_event_cb(deauth_start_btn, deauth_detector_start_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(deauth_start_btn, deauth_detector_start_cb, LV_EVENT_CLICKED, ctx);
 
     lv_obj_t *start_label = lv_label_create(deauth_start_btn);
     lv_label_set_text(start_label, LV_SYMBOL_PLAY " Start");
@@ -49388,12 +53822,13 @@ static void show_deauth_detector_page(void)
     lv_obj_center(start_label);
 
     // Stop button
-    deauth_stop_btn = lv_btn_create(btn_cont);
+    lv_obj_t *deauth_stop_btn = lv_btn_create(btn_cont);
+    ctx->deauth_detector_stop_btn = deauth_stop_btn;
     lv_obj_set_size(deauth_stop_btn, 90, 40);
     lv_obj_set_style_bg_color(deauth_stop_btn, COLOR_MATERIAL_RED, 0);
     lv_obj_set_style_bg_color(deauth_stop_btn, lv_color_hex(0x555555), LV_STATE_DISABLED);
     lv_obj_set_style_radius(deauth_stop_btn, 8, 0);
-    lv_obj_add_event_cb(deauth_stop_btn, deauth_detector_stop_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(deauth_stop_btn, deauth_detector_stop_cb, LV_EVENT_CLICKED, ctx);
     lv_obj_add_state(deauth_stop_btn, LV_STATE_DISABLED);  // Initially disabled
 
     lv_obj_t *stop_label = lv_label_create(deauth_stop_btn);
@@ -49401,25 +53836,213 @@ static void show_deauth_detector_page(void)
     lv_obj_set_style_text_font(stop_label, &lv_font_montserrat_14, 0);
     lv_obj_center(stop_label);
 
+    lv_obj_t *save_btn = lv_btn_create(btn_cont);
+    ctx->deauth_detector_save_btn = save_btn;
+    lv_obj_set_size(save_btn, 106, 40);
+    lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x28678A), 0);
+    lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x555555), LV_STATE_DISABLED);
+    lv_obj_set_style_radius(save_btn, 8, 0);
+    lv_obj_add_event_cb(save_btn, deauth_detector_save_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *save_label = lv_label_create(save_btn);
+    lv_label_set_text(save_label, "Save CSV");
+    lv_obj_set_style_text_font(save_label, &lv_font_montserrat_14, 0);
+    lv_obj_center(save_label);
+
+    lv_obj_t *clear_btn = lv_btn_create(btn_cont);
+    ctx->deauth_detector_clear_btn = clear_btn;
+    lv_obj_set_size(clear_btn, 76, 40);
+    lv_obj_set_style_bg_color(clear_btn, lv_color_hex(0x555555), 0);
+    lv_obj_set_style_bg_color(clear_btn, lv_color_hex(0x3D3D3D), LV_STATE_DISABLED);
+    lv_obj_set_style_radius(clear_btn, 8, 0);
+    lv_obj_add_event_cb(clear_btn, deauth_detector_clear_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *clear_label = lv_label_create(clear_btn);
+    lv_label_set_text(clear_label, "Clear");
+    lv_obj_set_style_text_font(clear_label, &lv_font_montserrat_14, 0);
+    lv_obj_center(clear_label);
+
+    lv_obj_t *mode_row = lv_obj_create(left_cont);
+    lv_obj_set_size(mode_row, ui_wide_layout() ? LV_SIZE_CONTENT : lv_pct(100),
+                    LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(mode_row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(mode_row, 0, 0);
+    lv_obj_set_style_pad_all(mode_row, 0, 0);
+    lv_obj_set_flex_flow(mode_row, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_column(mode_row, 8, 0);
+    lv_obj_set_style_pad_row(mode_row, 6, 0);
+    lv_obj_clear_flag(mode_row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *deauth_all_btn = lv_btn_create(mode_row);
+    ctx->deauth_detector_all_btn = deauth_all_btn;
+    lv_obj_set_size(deauth_all_btn, LV_SIZE_CONTENT, 38);
+    lv_obj_add_event_cb(deauth_all_btn, deauth_detector_all_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *all_label = lv_label_create(deauth_all_btn);
+    lv_label_set_text(all_label, "All networks");
+    lv_obj_center(all_label);
+    lv_obj_t *deauth_selected_btn = lv_btn_create(mode_row);
+    ctx->deauth_detector_selected_btn = deauth_selected_btn;
+    lv_obj_set_size(deauth_selected_btn, LV_SIZE_CONTENT, 38);
+    lv_obj_add_event_cb(deauth_selected_btn, deauth_detector_selected_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *selected_label = lv_label_create(deauth_selected_btn);
+    lv_label_set_text(selected_label, "Selected networks");
+    lv_obj_center(selected_label);
+
+    lv_obj_t *scan_btn = lv_btn_create(mode_row);
+    ctx->deauth_detector_scan_btn = scan_btn;
+    lv_obj_set_size(scan_btn, LV_SIZE_CONTENT, 38);
+    lv_obj_add_event_cb(scan_btn, deauth_detector_scan_cb, LV_EVENT_CLICKED, ctx);
+    lv_obj_t *scan_label = lv_label_create(scan_btn);
+    lv_label_set_text(scan_label, "Scan again");
+    lv_obj_center(scan_label);
+
+    lv_obj_t *detector_modes = lv_obj_create(ctx->deauth_detector_page);
+    lv_obj_set_size(detector_modes, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(detector_modes, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(detector_modes, 0, 0);
+    lv_obj_set_style_pad_all(detector_modes, 0, 0);
+    lv_obj_set_flex_flow(detector_modes, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(detector_modes, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(detector_modes, 22, 0);
+    lv_obj_set_style_pad_row(detector_modes, 8, 0);
+    lv_obj_clear_flag(detector_modes, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *trace_checkbox = lv_checkbox_create(detector_modes);
+    ctx->deauth_detector_trace_checkbox = trace_checkbox;
+    lv_checkbox_set_text(trace_checkbox, "Channel trace (passive)");
+    lv_obj_set_size(trace_checkbox, LV_SIZE_CONTENT, 30);
+    lv_obj_set_style_text_color(trace_checkbox, lv_color_hex(0xE6E6E6), 0);
+    lv_obj_add_event_cb(trace_checkbox, deauth_detector_trace_cb,
+                        LV_EVENT_VALUE_CHANGED, ctx);
+
+    lv_obj_t *defence_checkbox = lv_checkbox_create(detector_modes);
+    ctx->deauth_detector_defence_checkbox = defence_checkbox;
+    lv_checkbox_set_text(defence_checkbox, "Defence");
+    lv_obj_set_size(defence_checkbox, LV_SIZE_CONTENT, 30);
+    lv_obj_set_style_text_color(defence_checkbox, lv_color_hex(0xE6E6E6), 0);
+    lv_obj_add_event_cb(defence_checkbox, deauth_detector_defence_cb,
+                        LV_EVENT_VALUE_CHANGED, ctx);
+
+    lv_obj_t *pmkid_checkbox = lv_checkbox_create(detector_modes);
+    ctx->deauth_detector_pmkid_checkbox = pmkid_checkbox;
+    lv_checkbox_set_text(pmkid_checkbox, "PMKID Lab (advanced)");
+    lv_obj_set_size(pmkid_checkbox, LV_SIZE_CONTENT, 30);
+    lv_obj_set_style_text_color(pmkid_checkbox, lv_color_hex(0xE6E6E6), 0);
+    lv_obj_add_state(pmkid_checkbox, LV_STATE_DISABLED);
+    lv_obj_add_event_cb(pmkid_checkbox, deauth_detector_pmkid_cb,
+                        LV_EVENT_VALUE_CHANGED, ctx);
+
+    ctx->deauth_detector_status_label = lv_label_create(ctx->deauth_detector_page);
+    lv_obj_set_width(ctx->deauth_detector_status_label, lv_pct(100));
+    lv_label_set_long_mode(ctx->deauth_detector_status_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(ctx->deauth_detector_status_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(ctx->deauth_detector_status_label, lv_color_hex(0xFFFFFF), 0);
+    ctx->deauth_detector_watch_label = lv_label_create(ctx->deauth_detector_page);
+    lv_obj_set_width(ctx->deauth_detector_watch_label, lv_pct(100));
+    lv_label_set_long_mode(ctx->deauth_detector_watch_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(ctx->deauth_detector_watch_label, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(ctx->deauth_detector_watch_label, lv_color_hex(0xCCCCCC), 0);
+
+    lv_obj_t *forensic_card = lv_obj_create(ctx->deauth_detector_page);
+    lv_obj_set_width(forensic_card, lv_pct(100));
+    lv_obj_set_height(forensic_card, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(forensic_card, ui_card_color(), 0);
+    lv_obj_set_style_border_color(forensic_card, ui_border_color(), 0);
+    lv_obj_set_style_border_width(forensic_card, 1, 0);
+    lv_obj_set_style_radius(forensic_card, 10, 0);
+    lv_obj_set_style_pad_all(forensic_card, 10, 0);
+    lv_obj_set_flex_flow(forensic_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(forensic_card, 6, 0);
+    lv_obj_t *forensic_header = lv_obj_create(forensic_card);
+    lv_obj_set_size(forensic_header, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(forensic_header, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(forensic_header, 0, 0);
+    lv_obj_set_style_pad_all(forensic_header, 0, 0);
+    lv_obj_set_flex_flow(forensic_header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(forensic_header, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *forensic_title = lv_label_create(forensic_header);
+    lv_label_set_text(forensic_title, "Forensics");
+    lv_obj_set_style_text_font(forensic_title, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(forensic_title, ui_text_color(), 0);
+    lv_obj_t *forensic_open = lv_btn_create(forensic_header);
+    lv_obj_set_size(forensic_open, LV_SIZE_CONTENT, 38);
+    style_neutral_button(forensic_open);
+    lv_obj_add_event_cb(forensic_open, deauth_forensic_open_cb,
+                        LV_EVENT_CLICKED, ctx);
+    lv_obj_t *forensic_open_label = lv_label_create(forensic_open);
+    lv_label_set_text(forensic_open_label, "View evidence");
+    lv_obj_center(forensic_open_label);
+    lv_obj_t *forensic_note = lv_label_create(forensic_card);
+    lv_label_set_text(forensic_note, "Evidence only - not transmitter attribution");
+    lv_obj_set_width(forensic_note, lv_pct(100));
+    lv_obj_set_style_text_color(forensic_note, ui_muted_color(), 0);
+    ctx->deauth_forensic_summary_label = lv_label_create(forensic_card);
+    lv_obj_set_width(ctx->deauth_forensic_summary_label, lv_pct(100));
+    lv_label_set_long_mode(ctx->deauth_forensic_summary_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_color(ctx->deauth_forensic_summary_label, ui_text_color(), 0);
+
     // Status/count label
-    lv_obj_t *count_label = lv_label_create(deauth_detector_page);
-    lv_label_set_text_fmt(count_label, "Detected: %d deauth events", deauth_entry_count);
+    lv_obj_t *count_label = lv_label_create(ctx->deauth_detector_page);
+    ctx->deauth_detector_count_label = count_label;
     lv_obj_set_style_text_font(count_label, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(count_label, lv_color_hex(0x888888), 0);
 
+    ctx->deauth_detector_storage_label = lv_label_create(ctx->deauth_detector_page);
+    lv_obj_set_width(ctx->deauth_detector_storage_label, lv_pct(100));
+    lv_label_set_long_mode(ctx->deauth_detector_storage_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(ctx->deauth_detector_storage_label, &lv_font_montserrat_12, 0);
+
+    lv_obj_t *csa_note = lv_label_create(ctx->deauth_detector_page);
+    lv_label_set_text(csa_note,
+                      "CSA is an observed channel-change announcement only, not proof of an attack or AP channel change. "
+                      "Channel trace is passive: it stops detector-initiated hopping only; connected Wi-Fi may still control the physical channel. "
+                      "A DEAUTH record does not prove an attack or a client disconnection.");
+    lv_obj_set_width(csa_note, lv_pct(100));
+    lv_label_set_long_mode(csa_note, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(csa_note, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(csa_note, lv_color_hex(0xAAAAAA), 0);
+
+    // Fixed column key stays visible while the observations below scroll.
+    lv_obj_t *table_header = lv_obj_create(ctx->deauth_detector_page);
+    lv_obj_set_size(table_header, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(table_header, lv_color_hex(0x343B43), 0);
+    lv_obj_set_style_border_width(table_header, 0, 0);
+    lv_obj_set_style_radius(table_header, 6, 0);
+    lv_obj_set_style_pad_left(table_header, 16, 0);
+    lv_obj_set_style_pad_right(table_header, 16, 0);
+    lv_obj_set_style_pad_top(table_header, 8, 0);
+    lv_obj_set_style_pad_bottom(table_header, 8, 0);
+    lv_obj_set_style_pad_column(table_header, 8, 0);
+    lv_obj_set_flex_flow(table_header, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(table_header, LV_FLEX_ALIGN_SPACE_BETWEEN,
+                          LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(table_header, LV_OBJ_FLAG_SCROLLABLE);
+    static const char *const column_titles[] = {
+        "CHANNEL / EVENT", "NETWORK / SSID", "BSSID", "RSSI (dBm)"
+    };
+    const lv_coord_t column_widths[] = {124, 0, 150, 90};
+    for (size_t i = 0; i < sizeof(column_titles) / sizeof(column_titles[0]); ++i) {
+        lv_obj_t *column = lv_label_create(table_header);
+        lv_label_set_text(column, column_titles[i]);
+        lv_obj_set_style_text_font(column, &lv_font_montserrat_12, 0);
+        lv_obj_set_style_text_color(column, lv_color_hex(0xE3E9EF), 0);
+        if (i == 1) lv_obj_set_flex_grow(column, 1);
+        else lv_obj_set_width(column, column_widths[i]);
+    }
+
     // Scrollable table container
-    deauth_table = lv_obj_create(deauth_detector_page);
-    lv_obj_set_size(deauth_table, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_grow(deauth_table, 1);
-    lv_obj_set_style_bg_color(deauth_table, lv_color_hex(0x252525), 0);
-    lv_obj_set_style_border_width(deauth_table, 0, 0);
-    lv_obj_set_style_radius(deauth_table, 8, 0);
-    lv_obj_set_style_pad_all(deauth_table, 8, 0);
-    lv_obj_set_flex_flow(deauth_table, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(deauth_table, 6, 0);
+    ctx->deauth_detector_table = lv_obj_create(ctx->deauth_detector_page);
+    lv_obj_set_size(ctx->deauth_detector_table, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(ctx->deauth_detector_table, 1);
+    lv_obj_set_style_bg_color(ctx->deauth_detector_table, lv_color_hex(0x252525), 0);
+    lv_obj_set_style_border_width(ctx->deauth_detector_table, 0, 0);
+    lv_obj_set_style_radius(ctx->deauth_detector_table, 8, 0);
+    lv_obj_set_style_pad_all(ctx->deauth_detector_table, 8, 0);
+    lv_obj_set_flex_flow(ctx->deauth_detector_table, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(ctx->deauth_detector_table, 6, 0);
 
     // Populate table with existing entries (if any from previous session)
-    update_deauth_table();
+    update_deauth_table(ctx);
+    deauth_detector_render_status(ctx);
 
     // Set current visible page
     ctx->current_visible_page = ctx->deauth_detector_page;
@@ -52888,6 +57511,84 @@ static __attribute__((unused)) void deinit_uart2(void)
 // Board Detection via ping/pong protocol
 //==================================================================================
 
+// A confirmed WPS stop is part of the JanOS 1.7.7 contract. Unknown versions,
+// prereleases and malformed banners must not be treated as capable.
+static bool janos_version_is_confirmed_stop_capable(const char *version)
+{
+    if (!version || !*version) return false;
+    unsigned long parts[3] = {0};
+    const char *cursor = version;
+    for (int i = 0; i < 3; i++) {
+        if (!isdigit((unsigned char)*cursor)) return false;
+        while (isdigit((unsigned char)*cursor)) {
+            parts[i] = parts[i] * 10 + (unsigned)(*cursor++ - '0');
+            if (parts[i] > 9999) return false;
+        }
+        if (i < 2) {
+            if (*cursor++ != '.') return false;
+        } else if (*cursor != '\0') {
+            return false;
+        }
+    }
+    return parts[0] > 1 ||
+           (parts[0] == 1 && (parts[1] > 7 ||
+                              (parts[1] == 7 && parts[2] >= 7)));
+}
+
+static bool janos_version_has_confirmed_wps_stop(tab_id_t tab)
+{
+    if (tab == TAB_INTERNAL) return false;
+    tab_context_t *ctx = get_ctx_for_tab(tab);
+    return ctx && janos_version_is_confirmed_stop_capable(ctx->janos_version);
+}
+
+// JanOS emits compact schema-v1 JSON on one line for `wps status`. Require the
+// record type and a known phase so a terminal event or unrelated log cannot
+// accidentally turn a port into an active WPS session.
+static bool janos_parse_wps_status_line(const char *line, char *phase, size_t phase_size)
+{
+    if (!line || !phase || phase_size < 12) return false;
+    phase[0] = '\0';
+    if (!strstr(line, "\"schema_version\":1,") ||
+        !strstr(line, "\"record_type\":\"wps_status\"")) return false;
+    const char *start = strstr(line, "\"phase\":\"");
+    if (!start) return false;
+    start += strlen("\"phase\":\"");
+    const char *end = strchr(start, '"');
+    if (!end || (size_t)(end - start) >= phase_size) return false;
+    size_t length = (size_t)(end - start);
+    memcpy(phase, start, length);
+    phase[length] = '\0';
+    if (strcmp(phase, "idle") && strcmp(phase, "preparing") &&
+        strcmp(phase, "running") && strcmp(phase, "cleanup") &&
+        strcmp(phase, "quarantined")) {
+        phase[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+static bool janos_wps_phase_is_active(const char *phase)
+{
+    return phase && phase[0] && strcmp(phase, "idle") != 0;
+}
+
+static bool janos_scan_line_is_busy(const char *line)
+{
+    if (!line || line[0] == '"') return false;
+    return strstr(line, "radio busy") || strstr(line, "radio_lease") ||
+           strstr(line, "radio lease") || strstr(line, "WPS owns") ||
+           strstr(line, "WiFi init failed") ||
+           strstr(line, "Scan already in progress") ||
+           strstr(line, "Wardrive is active") ||
+           strstr(line, "Cannot scan while Capture Gateway") ||
+           strstr(line, "Failed to start scan") ||
+           strstr(line, "Please scan_networks first") ||
+           strstr(line, "Sniffer already active") ||
+           strstr(line, "Capture Gateway owns") ||
+           strstr(line, "WiFi Analyzer owns");
+}
+
 // Copy a JanOS version token starting at `src` (right after the colon, possibly
 // preceded by spaces) into `dst[16]`. Stops at whitespace/CR/LF or 15 chars.
 static void janos_copy_version_token(const char *src, char *dst)
@@ -53055,6 +57756,26 @@ static bool ping_uart_direct(uart_port_t uart_port, const char *uart_name, tab_c
 }
 
 // Detect connected boards via ping/pong - 3 independent devices
+static bool janos_recover_busy_board(tab_id_t tab)
+{
+    // A long-running WPS worker can suppress pong after Tab5 restarts. Query
+    // only read-only commands; a valid JanOS version or WPS status proves the
+    // Monster is present without cancelling the operation on the C5.
+    check_version_for_tab(tab);
+    tab_context_t *ctx = get_ctx_for_tab(tab);
+    bool version_seen = ctx && ctx->janos_version[0] &&
+                        strcmp(ctx->janos_version, "unknown") != 0 &&
+                        strcmp(ctx->janos_version, "<1.5.8") != 0;
+    bool wps_seen = check_wps_status_for_tab(tab);
+    if (version_seen || wps_seen) {
+        ESP_LOGI(TAG, "[%s] Monster recovered after missed pong (version=%s, wps=%s)",
+                 tab_transport_name(tab),
+                 version_seen ? ctx->janos_version : "unknown",
+                 wps_seen ? ctx->janos_wps_phase : "unknown");
+    }
+    return version_seen || wps_seen;
+}
+
 static void detect_boards(void)
 {
     if (wa_any_busy()) return;
@@ -53070,17 +57791,27 @@ static void detect_boards(void)
     janos_clear_app_identity(&grove_ctx);
     grove_ctx.janos_rf_version[0] = '\0';
     grove_ctx.janos_board_ready = false;
+    grove_ctx.janos_wps_status_known = false;
+    grove_ctx.janos_wps_active = false;
+    grove_ctx.janos_wps_phase[0] = '\0';
     usb_ctx.janos_version[0] = '\0';
     janos_clear_app_identity(&usb_ctx);
     usb_ctx.janos_rf_version[0] = '\0';
     usb_ctx.janos_board_ready = false;
+    usb_ctx.janos_wps_status_known = false;
+    usb_ctx.janos_wps_active = false;
+    usb_ctx.janos_wps_phase[0] = '\0';
     mbus_ctx.janos_version[0] = '\0';
     janos_clear_app_identity(&mbus_ctx);
     mbus_ctx.janos_rf_version[0] = '\0';
     mbus_ctx.janos_board_ready = false;
+    mbus_ctx.janos_wps_status_known = false;
+    mbus_ctx.janos_wps_active = false;
+    mbus_ctx.janos_wps_phase[0] = '\0';
 
     // Detect each device independently using ping/pong (also snoops JanOS boot banner)
     grove_detected = ping_uart_direct(UART_NUM, "Grove", &grove_ctx);
+    if (!grove_detected) grove_detected = janos_recover_busy_board(TAB_GROVE);
 
     // A Monster on USB-A powers up together with the Tab5 and can still be in
     // its own boot/OTA phase when this first probe runs - the port is open and
@@ -53112,6 +57843,8 @@ static void detect_boards(void)
                 break;  // GPS accessory, not a Monster - no point pinging again
             }
         }
+        if (!usb_detected && !usb_nmea_device_seen && !usb_is_known_gps)
+            usb_detected = janos_recover_busy_board(TAB_USB);
     }
     if (usb_cdc_connected && !usb_detected && usb_debug_logs && !usb_nmea_device_seen && !usb_is_known_gps) {
         usb_log_cdc_state("detect_boards_usb_ping_failed");
@@ -53124,6 +57857,7 @@ static void detect_boards(void)
         atomic_store(&sta_mac_usb_recognized_generation, usb_probe_generation);
     uart1_detected = (grove_detected || usb_detected);  // For legacy compatibility
     mbus_detected = ping_uart(UART2_NUM, "MBus", &mbus_ctx);
+    if (!mbus_detected) mbus_detected = janos_recover_busy_board(TAB_MBUS);
 
     // Log detection results (ping functions already log success)
     if (grove_detected) {
@@ -53316,12 +58050,16 @@ static void sd_monitor_task(void *arg)
             continue;
         }
 
+        if (atomic_flag_test_and_set_explicit(&detector_sd_export_probe_lock,
+                                              memory_order_acquire)) continue;
+
         bool present = check_sd_card_for_tab(TAB_INTERNAL);
         if (present != internal_sd_present) {
             ESP_LOGI(TAG, "[INTERNAL] SD presence changed -> %s", present ? "PRESENT" : "ABSENT");
         }
         internal_sd_present = present;
         internal_ctx.sd_card_present = present;
+        atomic_flag_clear_explicit(&detector_sd_export_probe_lock, memory_order_release);
     }
 }
 
@@ -53547,7 +58285,7 @@ static void check_version_for_tab(tab_id_t tab)
 
     // Fast path: boot-banner snoop during ping already captured the version.
     if (ctx->janos_version[0] != '\0') {
-        ctx->janos_version_mismatch = (strcmp(ctx->janos_version, JANOS_VERSION_REQUIRED) != 0);
+        ctx->janos_version_mismatch = !janos_version_has_confirmed_wps_stop(tab);
         ESP_LOGI(TAG, "[%s] JanOS version (from boot snoop): %s (mismatch=%d, rf=%s)",
                  tab_name, ctx->janos_version, ctx->janos_version_mismatch,
                  ctx->janos_rf_version[0] ? ctx->janos_rf_version : "n/a");
@@ -53606,7 +58344,7 @@ static void check_version_for_tab(tab_id_t tab)
     if (tab == TAB_USB) usb_rx_exclusive = false;
 
     if (ctx->janos_version[0] != '\0') {
-        ctx->janos_version_mismatch = (strcmp(ctx->janos_version, JANOS_VERSION_REQUIRED) != 0);
+        ctx->janos_version_mismatch = !janos_version_has_confirmed_wps_stop(tab);
         ESP_LOGI(TAG, "[%s] JanOS version: %s (mismatch=%d, rf=%s)",
                  tab_name, ctx->janos_version, ctx->janos_version_mismatch,
                  ctx->janos_rf_version[0] ? ctx->janos_rf_version : "n/a");
@@ -53626,6 +58364,94 @@ static void check_version_for_tab(tab_id_t tab)
     ctx->janos_version[sizeof(ctx->janos_version) - 1] = '\0';
     ctx->janos_version_mismatch = true;
     ESP_LOGW(TAG, "[%s] Could not detect JanOS version (timeout)", tab_name);
+}
+
+static bool janos_console_occupied(tab_id_t tab)
+{
+    if (tab < TAB_GROVE || tab > TAB_MBUS) return true;
+    SemaphoreHandle_t mutex = transport_console_mutex[(size_t)tab];
+    return crack_transport_owner[tab] != NULL ||
+           (mutex && xSemaphoreGetMutexHolder(mutex) != NULL);
+}
+
+static bool check_wps_status_for_tab(tab_id_t tab)
+{
+    if (tab == TAB_INTERNAL) return false;
+    tab_context_t *ctx = get_ctx_for_tab(tab);
+    if (!ctx) return false;
+    if (tab == TAB_USB && (!usb_cdc_connected || !usb_cdc_handle)) return false;
+    SemaphoreHandle_t mutex = transport_console_mutex[(size_t)tab];
+    if (!mutex || xSemaphoreTake(mutex, 0) != pdTRUE) return false;
+    if (crack_transport_owner[tab] != NULL) {
+        xSemaphoreGive(mutex);
+        return false;
+    }
+
+    uart_port_t port = uart_port_for_tab(tab);
+    if (tab == TAB_USB) {
+        usb_rx_exclusive = true;
+        usb_flush_input(50);
+    } else {
+        uart_flush_input(port);
+    }
+
+    const char *command = "wps status\r\n";
+    transport_write_bytes_tab(tab, port, command, strlen(command));
+    char chunk[192];
+    char line[768];
+    char phase[16] = {0};
+    bool known = false;
+    size_t line_pos = 0;
+    int64_t started_us = esp_timer_get_time();
+    while (esp_timer_get_time() - started_us < 1800000) {
+        int len = transport_read_bytes_tab(tab, port, chunk, sizeof(chunk),
+                                           pdMS_TO_TICKS(80));
+        for (int i = 0; i < len; i++) {
+            char c = chunk[i];
+            if (c == '\r' || c == '\n') {
+                if (line_pos > 0) {
+                    line[line_pos] = '\0';
+                    if (janos_parse_wps_status_line(line, phase, sizeof(phase))) {
+                        known = true;
+                        break;
+                    }
+                    line_pos = 0;
+                }
+            } else if (line_pos < sizeof(line) - 1) {
+                line[line_pos++] = c;
+            } else {
+                line_pos = 0;
+            }
+        }
+        if (known) break;
+    }
+    if (!known && line_pos > 0) {
+        line[line_pos] = '\0';
+        known = janos_parse_wps_status_line(line, phase, sizeof(phase));
+    }
+    if (known) {
+        snprintf(ctx->janos_wps_phase, sizeof(ctx->janos_wps_phase), "%s", phase);
+        ctx->janos_wps_status_known = true;
+        ctx->janos_wps_active = janos_wps_phase_is_active(phase);
+    }
+    if (tab == TAB_USB) usb_rx_exclusive = false;
+    xSemaphoreGive(mutex);
+    ESP_LOGI(TAG, "[%s] WPS status: %s", tab_transport_name(tab),
+             known ? phase : "unavailable");
+    return known;
+}
+
+static void check_all_wps_statuses(void)
+{
+    if (wa_any_busy()) return;
+    // A no-pong recovery just received a valid status; keep that snapshot
+    // instead of issuing a second probe that could time out under load.
+    if (grove_detected && !grove_ctx.janos_wps_status_known)
+        check_wps_status_for_tab(TAB_GROVE);
+    if (usb_detected && !usb_ctx.janos_wps_status_known)
+        check_wps_status_for_tab(TAB_USB);
+    if (mbus_detected && !mbus_ctx.janos_wps_status_known)
+        check_wps_status_for_tab(TAB_MBUS);
 }
 
 static void check_all_versions(void)
@@ -53708,19 +58534,19 @@ static void show_version_mismatch_popup(void)
     char msg[512] = "";
     if (grove_detected && grove_ctx.janos_version_mismatch) {
         snprintf(msg + strlen(msg), sizeof(msg) - strlen(msg),
-                 "Grove monster is on JanOS version: %s while %s expected.\n",
+                 "Grove JanOS %s: confirmed WPS stop requires %s or later.\n",
                  grove_ctx.janos_version[0] ? grove_ctx.janos_version : "unknown",
                  JANOS_VERSION_REQUIRED);
     }
     if (usb_detected && usb_ctx.janos_version_mismatch) {
         snprintf(msg + strlen(msg), sizeof(msg) - strlen(msg),
-                 "USB   monster is on JanOS version: %s while %s expected.\n",
+                 "USB JanOS %s: confirmed WPS stop requires %s or later.\n",
                  usb_ctx.janos_version[0] ? usb_ctx.janos_version : "unknown",
                  JANOS_VERSION_REQUIRED);
     }
     if (mbus_detected && mbus_ctx.janos_version_mismatch) {
         snprintf(msg + strlen(msg), sizeof(msg) - strlen(msg),
-                 "MBus  monster is on JanOS version: %s while %s expected.\n",
+                 "MBus JanOS %s: confirmed WPS stop requires %s or later.\n",
                  mbus_ctx.janos_version[0] ? mbus_ctx.janos_version : "unknown",
                  JANOS_VERSION_REQUIRED);
     }
@@ -53758,7 +58584,7 @@ static void show_version_mismatch_popup(void)
     lv_obj_set_style_text_color(icon, lv_color_hex(0xF44336), 0);
 
     lv_obj_t *title = lv_label_create(popup);
-    lv_label_set_text(title, "JanOS Version Mismatch");
+    lv_label_set_text(title, "JanOS Compatibility Warning");
     lv_obj_set_style_text_font(title, &lv_font_montserrat_22, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
 
@@ -53791,6 +58617,66 @@ static void show_version_mismatch_popup(void)
     lv_label_set_text(btn_label, "OK");
     lv_obj_set_style_text_font(btn_label, &lv_font_montserrat_16, 0);
     lv_obj_center(btn_label);
+}
+
+static void show_wps_active_popup(void)
+{
+    if (!grove_ctx.janos_wps_active && !usb_ctx.janos_wps_active &&
+        !mbus_ctx.janos_wps_active) return;
+
+    char message[384] = "WPS state is still active on the Monster:\n";
+    if (grove_ctx.janos_wps_active)
+        snprintf(message + strlen(message), sizeof(message) - strlen(message),
+                 "Grove: %s\n", grove_ctx.janos_wps_phase);
+    if (usb_ctx.janos_wps_active)
+        snprintf(message + strlen(message), sizeof(message) - strlen(message),
+                 "USB: %s\n", usb_ctx.janos_wps_phase);
+    if (mbus_ctx.janos_wps_active)
+        snprintf(message + strlen(message), sizeof(message) - strlen(message),
+                 "MBus: %s\n", mbus_ctx.janos_wps_phase);
+    snprintf(message + strlen(message), sizeof(message) - strlen(message),
+             "Tab5 restarted without stopping it. Open the WPS controls to inspect it.");
+
+    lv_obj_t *overlay = lv_obj_create(lv_scr_act());
+    lv_obj_remove_style_all(overlay);
+    lv_obj_set_size(overlay, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(overlay, LV_OPA_70, 0);
+    lv_obj_add_flag(overlay, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *popup = lv_obj_create(overlay);
+    lv_obj_set_size(popup, 590, 330);
+    lv_obj_center(popup);
+    lv_obj_set_style_bg_color(popup, lv_color_hex(0x2D2D2D), 0);
+    lv_obj_set_style_border_color(popup, COLOR_MATERIAL_AMBER, 0);
+    lv_obj_set_style_border_width(popup, 3, 0);
+    lv_obj_set_style_radius(popup, 16, 0);
+    lv_obj_set_style_pad_all(popup, 24, 0);
+    lv_obj_set_flex_flow(popup, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(popup, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(popup, 16, 0);
+
+    lv_obj_t *title = lv_label_create(popup);
+    lv_label_set_text(title, LV_SYMBOL_WARNING " WPS still active");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(title, COLOR_MATERIAL_AMBER, 0);
+
+    lv_obj_t *detail = lv_label_create(popup);
+    lv_label_set_text(detail, message);
+    lv_obj_set_width(detail, lv_pct(100));
+    lv_label_set_long_mode(detail, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(detail, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(detail, lv_color_hex(0xFFFFFF), 0);
+
+    lv_obj_t *ok = lv_btn_create(popup);
+    lv_obj_set_size(ok, 140, 46);
+    lv_obj_set_style_bg_color(ok, COLOR_MATERIAL_PURPLE, 0);
+    lv_obj_add_event_cb(ok, version_popup_close_cb, LV_EVENT_CLICKED, overlay);
+    app_keyboard_navigation_register_escape(ok);
+    lv_obj_t *label = lv_label_create(ok);
+    lv_label_set_text(label, "OK");
+    lv_obj_center(label);
 }
 
 // Forward declarations for popup
@@ -53841,6 +58727,8 @@ static void board_detect_found_async(void *user_data)
     // Reload GUI to reflect detected config and show main tiles
     reload_gui_for_detection();
     show_main_tiles();
+    show_version_mismatch_popup();
+    show_wps_active_popup();
 }
 
 // Retry board detection while the popup is open. Runs on its own task because
@@ -53864,6 +58752,8 @@ static void board_detect_retry_task(void *arg)
         ESP_LOGI(TAG, "Retrying board detection...");
         board_probe_in_progress = true;
         detect_boards();
+        check_all_versions();
+        check_all_wps_statuses();
         check_all_sd_cards();
         // Re-probe Sub-GHz and NFC so the home tiles reflect the new state.
         check_all_subghz_status();
@@ -56409,12 +61299,13 @@ static const char *ota_status_pretty(const char *line)
 {
     if (ota_ci_contains(line, "asset size"))       return LV_SYMBOL_DOWNLOAD " Update found on server";
     if (ota_ci_contains(line, "asset updated_at")) return LV_SYMBOL_REFRESH " Release metadata loaded";
+    if (ota_ci_contains(line, "no update") ||
+        ota_ci_contains(line, "up to date"))        return LV_SYMBOL_OK " No newer release";
     if (ota_ci_contains(line, "current="))         return LV_SYMBOL_REFRESH " Preparing selected release";
     if (ota_ci_contains(line, "image project"))    return LV_SYMBOL_SD_CARD " Verifying firmware image";
     if (ota_ci_contains(line, "progress"))         return LV_SYMBOL_DOWNLOAD " Downloading firmware...";
     if (ota_ci_contains(line, "download complete")) return LV_SYMBOL_OK " Download complete";
     if (ota_ci_contains(line, "download stalled")) return LV_SYMBOL_WARNING " Download stalled";
-    if (ota_ci_contains(line, "no update"))        return LV_SYMBOL_OK " Already up to date";
     if (ota_ci_contains(line, "updating to"))      return LV_SYMBOL_DOWNLOAD " Downloading & flashing...";
     if (ota_ci_contains(line, "target partition")) return LV_SYMBOL_SD_CARD " Writing new firmware...";
     if (ota_ci_contains(line, "update applied"))   return LV_SYMBOL_OK " Applied - rebooting the C5...";
@@ -56658,7 +61549,22 @@ static void ota_status_from_ota_line(const char *line)
     // that silence itself as a successful installation.
     if (!g_ota.terminal_status_seen) g_ota.reboot_wait_shown = false;
 
-    if (ota_ci_contains(line, "asset size")) {
+    if (ota_ci_contains(line, "no update") || ota_ci_contains(line, "up to date")) {
+        char detail[192];
+        snprintf(detail, sizeof(detail), "No newer release is available. %s", line);
+        ota_status_set_phase(LV_SYMBOL_OK " No newer release", detail,
+                             COLOR_MATERIAL_GREEN, 2, 0);
+        // The release check completed without downloading or flashing an image.
+        if (g_ota.mon_progress) lv_obj_add_flag(g_ota.mon_progress, LV_OBJ_FLAG_HIDDEN);
+        for (int i = 2; i < 4; i++) {
+            if (g_ota.mon_steps[i]) lv_obj_add_flag(g_ota.mon_steps[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        g_ota.flash_progress_seen = false;
+        g_ota.byte_progress_seen = false;
+        if (g_ota.release_list_waiting) ota_release_list_finish(true);
+        if (g_ota.install_started) ota_monitor_finish_close_ok();
+        ota_restore_screen_timeout();
+    } else if (ota_ci_contains(line, "asset size")) {
         g_ota.flash_progress_seen = true;
         ota_status_set_phase(LV_SYMBOL_DOWNLOAD " Package found",
                              "JanOS found the firmware asset. Download/flash has started.",
@@ -56725,13 +61631,6 @@ static void ota_status_from_ota_line(const char *line)
         }
         if (g_ota.release_list_waiting) ota_release_list_finish(false);
         if (g_ota.install_started) ota_monitor_finish_close_error();
-        ota_restore_screen_timeout();
-    } else if (ota_ci_contains(line, "no update") || ota_ci_contains(line, "up to date")) {
-        ota_status_set_phase(LV_SYMBOL_OK " Already up to date",
-                             "No newer release is available for this channel.",
-                             COLOR_MATERIAL_GREEN, 3, 100);
-        if (g_ota.release_list_waiting) ota_release_list_finish(true);
-        if (g_ota.install_started) ota_monitor_finish_close_ok();
         ota_restore_screen_timeout();
     } else if (ota_ci_contains(line, "update applied") &&
                (ota_ci_contains(line, "restarting") ||
@@ -57027,11 +61926,15 @@ static void ota_info_parse_line(const char *line)
     ota_info_update_ui();
 }
 
-// Parse one line from the C5 and update the open monitor overlay.
+// Parse one line from the C5 and update the open monitor overlay. `line` is
+// prompt-normalized for protocol checks; `raw_line` is kept for the UART log.
 // Caller must hold the display lock.
-static void ota_handle_line(const char *line)
+static void ota_handle_line(const char *line, const char *raw_line)
 {
-    if (line[0] == '\0') return;
+    if (line[0] == '\0') {
+        if (g_ota.view == OTA_VIEW_STATUS) ota_append_log(raw_line);
+        return;
+    }
 
     if (g_ota.view == OTA_VIEW_STATUS) {
         // WiFi status: "Wi-Fi: connected...", "Connecting to AP...", "SUCCESS: Connected...".
@@ -57127,10 +62030,10 @@ static void ota_handle_line(const char *line)
             }
         }
 
-        ota_append_log(line);
+        ota_append_log(raw_line);
     } else if (g_ota.view == OTA_VIEW_LIST) {
         // Release entries ("OTA[n]:") plus any "OTA: not connected/..." notice.
-        if (!strncmp(line, "OTA", 3)) ota_append_log(line);
+        if (!strncmp(line, "OTA", 3)) ota_append_log(raw_line);
     } else if (g_ota.view == OTA_VIEW_INFO) {
         if (!strncmp(line, "OTA boot", 8)    || !strncmp(line, "OTA running", 11) ||
             !strncmp(line, "OTA next", 8)    || !strncmp(line, "OTA channel", 11) ||
@@ -57305,10 +62208,24 @@ static void ota_monitor_sink(void *user, const char *line)
 {
     tab_id_t tab = *(tab_id_t *)user;
     ESP_LOGI(TAG, "[OTA<-%s] %s", tab_transport_name(tab), line);
-    if (g_ota.await_info) ota_info_report_feed_line(&g_ota.info_report, line);
-    if (bsp_display_lock(50)) {
-        ota_handle_line(line);
-        bsp_display_unlock();
+    // JanOS can print its shell prompt without a newline, leaving "> " before
+    // an asynchronous OTA result. Keep the raw serial log, but parse the result.
+    const char *record = line;
+    while (*record == ' ' || *record == '\t') record++;
+    if (*record == '>') {
+        record++;
+        while (*record == ' ' || *record == '\t') record++;
+    }
+    if (g_ota.await_info) ota_info_report_feed_line(&g_ota.info_report, record);
+    // A terminal result must not be lost after it was read from UART just
+    // because another LVGL operation held the display lock for 50 ms.
+    while (g_ota.monitoring) {
+        if (bsp_display_lock(50)) {
+            if (g_ota.monitoring) ota_handle_line(record, line);
+            bsp_display_unlock();
+            break;
+        }
+        vTaskDelay(1);
     }
 }
 

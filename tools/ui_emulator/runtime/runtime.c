@@ -87,6 +87,7 @@ void emu_tick(double elapsed_ms) {
     lv_tick_inc(whole);
     app_tick(elapsed);
     lv_timer_handler();
+    app_radio_sd_status_tick();
 }
 
 void emu_pointer(int x, int y, int pressed) {
@@ -172,11 +173,18 @@ void emu_wheel(int x, int y, int delta) {
     lv_obj_t *obj = lv_indev_search_obj(lv_layer_top(), &point);
     if (!obj) obj = lv_indev_search_obj(lv_screen_active(), &point);
     while (obj) {
-        if (lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE) &&
-            ((delta > 0 && lv_obj_get_scroll_bottom(obj) > 0) ||
-             (delta < 0 && lv_obj_get_scroll_top(obj) > 0))) {
-            lv_obj_scroll_by(obj, 0, -delta, LV_ANIM_OFF);
-            return;
+        if (lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE)) {
+            if ((delta > 0 && lv_obj_get_scroll_bottom(obj) > 0) ||
+                (delta < 0 && lv_obj_get_scroll_top(obj) > 0)) {
+                lv_obj_scroll_by(obj, 0, -delta, LV_ANIM_OFF);
+                return;
+            }
+            /* Firmware action strips scroll horizontally on portrait screens. */
+            if ((delta > 0 && lv_obj_get_scroll_right(obj) > 0) ||
+                (delta < 0 && lv_obj_get_scroll_left(obj) > 0)) {
+                lv_obj_scroll_by(obj, -delta, 0, LV_ANIM_OFF);
+                return;
+            }
         }
         obj = lv_obj_get_parent(obj);
     }
@@ -187,7 +195,8 @@ static void inspect_object(lv_obj_t *obj, uintptr_t parent) {
     lv_area_t area;
     lv_obj_get_coords(obj, &area);
     const char *text = lv_obj_check_type(obj, &lv_label_class) ? lv_label_get_text(obj) :
-        lv_obj_check_type(obj, &lv_textarea_class) ? lv_textarea_get_text(obj) : "";
+        lv_obj_check_type(obj, &lv_textarea_class) ? lv_textarea_get_text(obj) :
+        lv_obj_check_type(obj, &lv_checkbox_class) ? lv_checkbox_get_text(obj) : "";
     EM_ASM({ globalThis.emulatorObjects.push({id:$0,parent:$1,x:$2,y:$3,width:$4,height:$5,
         text:UTF8ToString($6),clickable:!!$7,state:$8,scrollY:$9}); },
         (uintptr_t)obj, parent, area.x1, area.y1, lv_area_get_width(&area), lv_area_get_height(&area),
