@@ -30,6 +30,12 @@ jobs:
             espidf-5.4.1-${{ runner.os }}-
             espidf-5.4.1-
 
+      - name: Install IDF Component Manager 2.4.2
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh >/dev/null 2>&1
+          python -m pip install "idf-component-manager==2.4.2"
+
       - name: Build firmware (IDF 5.4.1)
         run: bash .github/scripts/container_build.sh --no-docker
 
