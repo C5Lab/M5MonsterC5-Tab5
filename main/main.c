@@ -119,7 +119,7 @@ extern void pthread_internal_local_storage_destructor_callback(TaskHandle_t hand
 #endif
 
 
-#define JANOS_TAB_VERSION "1.5.7"
+#define JANOS_TAB_VERSION "1.5.8"
 #define JANOS_VERSION_REQUIRED "1.7.7"
 #define USB_CH34X_BULK_MPS 32
 
@@ -33139,6 +33139,33 @@ static void wardrive_request_stop(tab_context_t *ctx)
     // *next* task's handle when it finally exited.
 }
 
+static bool wardrive_should_log_monitor_rx(const char *line)
+{
+    if (!line || !line[0]) return false;
+    return strstr(line, "GPS") != NULL || strstr(line, "gps") != NULL ||
+           strstr(line, "Wardrive") != NULL || strstr(line, "wardrive") != NULL ||
+           strstr(line, "Cannot start") != NULL || strstr(line, "Failed to initialize") != NULL ||
+           strstr(line, "[WARDRIVE]") != NULL;
+}
+
+static bool wardrive_should_log_gps_debug_rx(const char *line)
+{
+    if (!line || !line[0]) return false;
+    if (strstr(line, "GGA") != NULL) return true;
+    if (strchr(line, '$') != NULL) return false;
+    return strstr(line, "GPS") != NULL || strstr(line, "gps") != NULL ||
+           strstr(line, "ANTENNA") != NULL || strstr(line, "All operations stopped") != NULL;
+}
+
+static bool wardrive_start_failed_line(const char *line)
+{
+    if (!line) return false;
+    return strstr(line, "Cannot start wardrive promisc") != NULL ||
+           strstr(line, "Failed to initialize GPS UART") != NULL ||
+           strstr(line, "Failed to initialize SD card") != NULL ||
+           strstr(line, "Failed to create wardrive promisc task") != NULL;
+}
+
 // Core of "start wardrive", shared by the Start button and the auto-upload Resume button.
 static void wardrive_begin_scan(tab_context_t *ctx)
 {
@@ -33340,9 +33367,35 @@ static void wardrive_monitor_task(void *arg)
                     if (line_pos > 0) {
                         line_buffer[line_pos] = '\0';
 
+                        if (wardrive_should_log_monitor_rx(line_buffer)) {
+                            ESP_LOGI(TAG, "[%s][WARDRIVE RX] %s",
+                                     tab_transport_name(active_tab), line_buffer);
+                        }
+
                         // Tab-side GPS read request from remote CLI
                         if (wardrive_is_tab_gps_read_command(line_buffer)) {
                             wardrive_reply_tab_gps_read(active_tab, uart_port);
+                            line_pos = 0;
+                            continue;
+                        }
+
+                        if (wardrive_start_failed_line(line_buffer)) {
+                            ESP_LOGE(TAG, "Wardrive start rejected: %s", line_buffer);
+                            ctx->wardrive_monitoring = false;
+                            bsp_display_lock(0);
+                            close_wardrive_gps_overlay(ctx);
+                            if (ctx->wardrive_start_btn) lv_obj_clear_state(ctx->wardrive_start_btn, LV_STATE_DISABLED);
+                            if (ctx->wardrive_stop_btn) lv_obj_add_state(ctx->wardrive_stop_btn, LV_STATE_DISABLED);
+                            if (ctx->wardrive_trace_btn) lv_obj_clear_state(ctx->wardrive_trace_btn, LV_STATE_DISABLED);
+                            if (ctx->wardrive_upload_btn) lv_obj_clear_state(ctx->wardrive_upload_btn, LV_STATE_DISABLED);
+                            if (ctx->wardrive_setup_btn) lv_obj_clear_state(ctx->wardrive_setup_btn, LV_STATE_DISABLED);
+                            if (ctx->wardrive_status_label) {
+                                lv_label_set_text_fmt(ctx->wardrive_status_label,
+                                                      "Wardrive start failed: %.160s", line_buffer);
+                                lv_obj_set_style_text_color(ctx->wardrive_status_label,
+                                                            COLOR_MATERIAL_RED, 0);
+                            }
+                            bsp_display_unlock();
                             line_pos = 0;
                             continue;
                         }
@@ -33604,6 +33657,14 @@ static void wardrive_start_cb(lv_event_t *e)
     tab_context_t *ctx = (tab_context_t *)lv_event_get_user_data(e);
     if (!ctx) ctx = get_current_ctx();
     if (ctx->wardrive_monitoring) return;  // Already running
+    if (ctx->wardrive_gps_debug_running || ctx->wardrive_gps_debug_task) {
+        if (ctx->wardrive_status_label) {
+            lv_label_set_text(ctx->wardrive_status_label,
+                              "Wait for GPS Debug to stop before starting Wardrive");
+            lv_obj_set_style_text_color(ctx->wardrive_status_label, COLOR_MATERIAL_AMBER, 0);
+        }
+        return;
+    }
     if (ctx->antisurv_monitoring) {
         if (ctx->wardrive_status_label) {
             lv_label_set_text(ctx->wardrive_status_label, "Stop Anti-Surveillance first (shares the radio)");
@@ -33717,6 +33778,15 @@ static bool wardrive_send_set_command(tab_context_t *ctx, const char *cmd,
     if (resp_out && resp_sz && found[0] != '\0') {
         snprintf(resp_out, resp_sz, "%.*s", (int)resp_sz - 1, found);
     }
+    if (strcmp(cmd, "gps_set") == 0) {
+        if (total_len > 0) {
+            ESP_LOGI(TAG, "[%s][GPS CONFIG RX] %.*s",
+                     tab_transport_name(active_tab), total_len, rx_buffer);
+        } else {
+            ESP_LOGW(TAG, "[%s][GPS CONFIG RX] no response",
+                     tab_transport_name(active_tab));
+        }
+    }
     return found[0] != '\0';
 }
 
@@ -33727,7 +33797,9 @@ static bool wardrive_load_gps_module(tab_context_t *ctx)
         return false;
     }
 
-    if (strstr(resp, "M5Stack") != NULL || strstr(resp, "M5STACK") != NULL) {
+    if (strstr(resp, "RFCap") != NULL || strstr(resp, "rf_cap") != NULL) {
+        ctx->wardrive_setup_gps_index = 4;
+    } else if (strstr(resp, "M5Stack") != NULL || strstr(resp, "M5STACK") != NULL) {
         ctx->wardrive_setup_gps_index = 0;
     } else if (strstr(resp, "ATGM") != NULL || strstr(resp, "atgm") != NULL) {
         ctx->wardrive_setup_gps_index = 1;
@@ -34043,6 +34115,7 @@ static const char *wardrive_setup_gps_cmd_for_index(uint8_t index)
         case 0: return "m5";
         case 1: return "atgm";
         case 3: return "cap";
+        case 4: return "rf_cap";
         default: return "external";
     }
 }
@@ -34364,7 +34437,7 @@ static void wardrive_setup_btn_cb(lv_event_t *e)
     lv_obj_clear_flag(gps_row, LV_OBJ_FLAG_SCROLLABLE);
     wardrive_setup_make_label(gps_row, "GPS module", COLOR_MATERIAL_CYAN);
     ctx->wardrive_setup_gps_dd = lv_dropdown_create(gps_row);
-    lv_dropdown_set_options(ctx->wardrive_setup_gps_dd, "m5\natgm\nexternal/tab5\ncap");
+    lv_dropdown_set_options(ctx->wardrive_setup_gps_dd, "m5\natgm\nexternal/tab5\ncap\nrf_cap");
     lv_dropdown_set_selected(ctx->wardrive_setup_gps_dd, ctx->wardrive_setup_gps_index);
     lv_obj_set_width(ctx->wardrive_setup_gps_dd, 220);
     lv_obj_add_event_cb(ctx->wardrive_setup_gps_dd, wardrive_setup_gps_dd_cb, LV_EVENT_VALUE_CHANGED, ctx);
@@ -34839,6 +34912,10 @@ static void wardrive_gps_debug_task(void *arg)
             if (c == '\r' || c == '\n') {
                 if (line_pos == 0) continue;
                 line_buffer[line_pos] = '\0';
+                if (wardrive_should_log_gps_debug_rx(line_buffer)) {
+                    ESP_LOGI(TAG, "[%s][GPS DEBUG RX] %s",
+                             tab_transport_name(active_tab), line_buffer);
+                }
                 wardrive_gps_debug_append_line(ctx, line_buffer, false);
                 wardrive_gps_debug_parse_diagnostics(ctx, line_buffer);
                 wardrive_gps_debug_parse_nmea(ctx, line_buffer);
@@ -77810,8 +77887,8 @@ void app_main(void)
 
     // Apply the saved orientation before a single widget exists, so everything
     // below is built against the final resolution. The rotation itself is done
-    // in software by esp_lvgl_port (90 deg goes through the PPA, the rest
-    // through the CPU); the panel keeps scanning its native 720x1280.
+    // in software by esp_lvgl_port with PPA-assisted pixel rotation; the panel
+    // keeps scanning its native 720x1280.
     if (screen_rotation_setting != 0) {
         bsp_display_lock(0);
         bsp_display_rotate(disp, (lv_disp_rotation_t)screen_rotation_setting);

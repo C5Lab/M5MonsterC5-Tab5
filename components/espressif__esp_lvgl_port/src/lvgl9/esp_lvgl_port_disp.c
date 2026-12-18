@@ -684,11 +684,6 @@ static void lvgl_port_flush_callback(lv_display_t* drv, const lv_area_t* area, u
     if (disp_ctx->flags.sw_rotate && (disp_ctx->current_rotation > LV_DISPLAY_ROTATION_0)) {
         /* SW rotation */
         if (disp_ctx->draw_buffs[2]) {
-            int32_t ww           = lv_area_get_width(area);
-            int32_t hh           = lv_area_get_height(area);
-            lv_color_format_t cf = lv_display_get_color_format(drv);
-            uint32_t w_stride    = lv_draw_buf_width_to_stride(ww, cf);
-            uint32_t h_stride    = lv_draw_buf_width_to_stride(hh, cf);
             if (disp_ctx->current_rotation == LV_DISPLAY_ROTATION_180) {
                 /* Was calling lv_draw_sw_rotate(..., hh, ww, h_stride, h_stride, ...): the
                  * source width/height were transposed and the stride belonged to the other
@@ -705,8 +700,13 @@ static void lvgl_port_flush_callback(lv_display_t* drv, const lv_area_t* area, u
                 rotate_copy_pixel((uint16_t*)color_map, (uint16_t*)disp_ctx->draw_buffs[2], 0, 0, offsetx2 - offsetx1,
                                   offsety2 - offsety1, offsetx2 - offsetx1 + 1, offsety2 - offsety1 + 1, 270);
             } else if (disp_ctx->current_rotation == LV_DISPLAY_ROTATION_270) {
-                lv_draw_sw_rotate(color_map, disp_ctx->draw_buffs[2], ww, hh, w_stride, h_stride,
-                                  LV_DISPLAY_ROTATION_270, cf);
+                /* The software path monopolizes the P4 CPU when a busy screen such
+                 * as Wardrive invalidates many objects.  That can starve LVGL's
+                 * input handling and make Stop appear untappable.  The PPA helper
+                 * uses the inverse physical angle, just like the 90-degree branch. */
+                rotate_copy_pixel((uint16_t*)color_map, (uint16_t*)disp_ctx->draw_buffs[2], 0, 0,
+                                  offsetx2 - offsetx1, offsety2 - offsety1,
+                                  offsetx2 - offsetx1 + 1, offsety2 - offsety1 + 1, 90);
             }
             color_map = (uint8_t*)disp_ctx->draw_buffs[2];
             lvgl_port_rotate_area(drv, (lv_area_t*)area);
