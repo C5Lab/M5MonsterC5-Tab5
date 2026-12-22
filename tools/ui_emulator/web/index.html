@@ -70,6 +70,22 @@
       <p id="status" role="status" aria-live="polite">Loading emulator…</p>
       <p id="notice" role="status" aria-live="polite"></p>
       <p id="storage-status" role="status" aria-live="polite"></p>
+      <details class="cli-panel">
+        <summary>Tab5 command console</summary>
+        <p>Commands control this simulated Tab5. Start with <code>tab5 help</code>.</p>
+        <form id="cli-form">
+          <label for="cli-input">Command</label>
+          <input id="cli-input" type="text" maxlength="127" autocomplete="off" spellcheck="false" placeholder="tab5 controls">
+          <button type="submit">Run command</button>
+        </form>
+        <form id="cli-secret-form" hidden>
+          <label for="cli-secret-input">Hidden value</label>
+          <input id="cli-secret-input" type="password" maxlength="95" autocomplete="off" spellcheck="false">
+          <button type="submit">Apply hidden value</button>
+          <button id="cli-secret-cancel" type="button">Cancel</button>
+        </form>
+        <pre id="cli-output" role="log" aria-live="polite"></pre>
+      </details>
       <details><summary>Runtime measurements</summary><output id="metrics">Waiting for first frame.</output></details>
     </aside>
     <section class="stage" aria-label="Virtual Tab5">

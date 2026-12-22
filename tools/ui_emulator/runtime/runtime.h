@@ -19,3 +19,5 @@ EMSCRIPTEN_KEEPALIVE void emu_inspect(void);
 EMSCRIPTEN_KEEPALIVE int emu_width(void);
 EMSCRIPTEN_KEEPALIVE int emu_height(void);
 EMSCRIPTEN_KEEPALIVE uintptr_t emu_framebuffer(void);
+EMSCRIPTEN_KEEPALIVE const char *emu_cli(const char *line);
+EMSCRIPTEN_KEEPALIVE const char *emu_cli_secret(const char *handle, const char *value);

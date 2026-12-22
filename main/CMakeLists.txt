@@ -2,6 +2,8 @@ file(TO_CMAKE_PATH "$ENV{IDF_PATH}" HS_CRACK_IDF_PATH)
 idf_component_register(SRCS
                     "main.c"
                     "tab5_defense_cli.c"
+                    "tab5_ui_cli_parse.c"
+                    "tab5_ui_cli_view.c"
                     "pixie_dust_session.c"
                     "sniffer_clients_model.c"
                     "tile_order.c"

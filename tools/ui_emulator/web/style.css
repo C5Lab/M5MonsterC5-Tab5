@@ -34,6 +34,9 @@ output { display: block; white-space: pre-line; line-height: 1.7; font-variant-n
 .demo-conditions { margin-top: 18px; }
 .demo-conditions label { margin-top: 6px; }
 .demo-conditions p { font-size: 12px; }
+.cli-panel { margin-top: 16px; border-block: 1px solid var(--line); }
+.cli-panel label { margin-top: 8px; }
+.cli-panel pre { max-height: 260px; overflow: auto; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; color: #d7ecff; background: #080b0f; border: 1px solid var(--line); border-radius: 5px; font-size: 11px; line-height: 1.4; }
 .stage { padding: 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; overflow: hidden; }
 canvas { display: block; max-width: 100%; max-height: calc(100dvh - 210px); width: auto; height: auto; object-fit: contain; touch-action: none; background: #080b0f; border: 1px solid #586677; }
 .text-entry { width: min(100%, 440px); margin: 0; color: var(--muted); }

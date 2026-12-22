@@ -37,6 +37,8 @@ add_executable(emulator
     "${REPO_ROOT}/main/sniffer_clients_model.c"
     "${REPO_ROOT}/main/ota_rf.c"
     "${REPO_ROOT}/main/tile_order.c"
+    "${REPO_ROOT}/main/tab5_ui_cli_parse.c"
+    "${REPO_ROOT}/main/tab5_ui_cli_view.c"
     "${REPO_ROOT}/main/screens/tool_order_screen.c"
     "${REPO_ROOT}/main/wifi_analyzer_model.c"
     "${REPO_ROOT}/main/screens/wifi_analyzer_screen.c"

@@ -729,3 +729,7 @@ void app_radio_sd_status_tick(void) {
         was_missing[tab] = missing;
     }
 }
+
+/* Compiled in the same translation unit as the selected firmware UI slice so
+ * the terminal can activate its real tile callbacks and shared LVGL controls. */
+#include "ui_cli.c"

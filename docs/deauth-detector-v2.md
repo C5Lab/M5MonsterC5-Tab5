@@ -192,7 +192,8 @@ The Tab5 USB Serial/JTAG console now accepts `defense` commands. They are
 parsed on the console task and queued for execution on the LVGL thread, so
 touch and CLI share the page, scan generation, selected-network state, UART
 mutex and start/stop logic. The console does not forward arbitrary JanOS
-commands. Available commands are:
+commands. The general GUI command set is in [tab5-cli.md](tab5-cli.md).
+Available Defence commands are:
 
 ```text
 defense help

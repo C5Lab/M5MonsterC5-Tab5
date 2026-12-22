@@ -33,6 +33,8 @@
 #include "driver/uart.h"
 #include "esp_console.h"
 #include "tab5_defense_cli.h"
+#include "tab5_ui_cli_parse.h"
+#include "tab5_ui_cli_view.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "bsp/m5stack_tab5.h"
@@ -54228,9 +54230,54 @@ static void deauth_detector_scan_cb(lv_event_t *e)
     deauth_detector_start_scan(e ? lv_event_get_user_data(e) : NULL);
 }
 
-/* USB CLI requests are copied into a queue and executed on the LVGL thread.
- * This shares the exact scan/start/stop state machine and UART mutex with touch. */
-static QueueHandle_t defense_cli_queue;
+/* Console requests are copied into one queue and executed on the LVGL thread.
+ * Capture the source tab before queuing so touch cannot redirect an action. */
+typedef enum { CONSOLE_CLI_DEFENSE, CONSOLE_CLI_UI } console_cli_kind_t;
+typedef struct {
+    console_cli_kind_t kind;
+    tab_id_t bound_tab;
+    bool bound_tab_captured;
+    union {
+        tab5_defense_cli_request_t defense;
+        tab5_ui_cli_request_t ui;
+    } command;
+} console_cli_request_t;
+static QueueHandle_t console_cli_queue;
+
+static void console_cli_write(void *context, const char *line)
+{
+    (void)context;
+    printf("%s\n", line);
+}
+
+static bool console_cli_capture_tab(tab_id_t *tab)
+{
+    /* A page transition can hold the LVGL mutex while a console command
+     * arrives. Wait for that transition instead of reporting a false queue
+     * saturation; the bound tab is captured only after the lock is held. */
+    if (!tab || !bsp_display_lock(1000U)) return false;
+    *tab = current_tab;
+    bsp_display_unlock();
+    return true;
+}
+
+static bool console_cli_enqueue(console_cli_request_t *request)
+{
+    if (!request || !console_cli_queue) {
+        printf("[TAB5/CLI] ERROR console unavailable\n");
+        return false;
+    }
+    if (!request->bound_tab_captured &&
+        !console_cli_capture_tab(&request->bound_tab)) {
+        printf("[TAB5/CLI] ERROR display busy; retry\n");
+        return false;
+    }
+    if (xQueueSend(console_cli_queue, request, 0) != pdTRUE) {
+        printf("[TAB5/CLI] ERROR console queue full; retry\n");
+        return false;
+    }
+    return true;
+}
 
 static void defense_cli_show_help(void)
 {
@@ -54303,6 +54350,7 @@ static void defense_cli_execute(const tab5_defense_cli_request_t *request)
             return;
         }
         tab_select(tab);
+        tab5_ui_cli_invalidate();
         printf("\n[TAB5] selected %s\n", tab_transport_name(tab));
         return;
     }
@@ -54418,33 +54466,220 @@ static void defense_cli_execute(const tab5_defense_cli_request_t *request)
            ctx->deauth_detector_task_active ? "requested" : "rejected");
 }
 
+static lv_obj_t *console_cli_find_tile(uint8_t id)
+{
+    bool internal = current_tab == TAB_INTERNAL;
+    if (internal ? id < TO_AUDITOR : id > TO_ANALYZER) return NULL;
+    const char *action = tool_order_action(id);
+    if (!action) return NULL;
+    tab_context_t *ctx = get_current_ctx();
+    lv_obj_t *grid = internal ? internal_tiles :
+        (ctx && ctx->tiles && lv_obj_get_child_count(ctx->tiles)
+            ? lv_obj_get_child(ctx->tiles, 0) : NULL);
+    if (!grid) return NULL;
+    lv_event_cb_t callback = internal ? internal_tile_event_cb : main_tile_event_cb;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(grid); ++i) {
+        lv_obj_t *tile = lv_obj_get_child(grid, i);
+        for (uint32_t j = 0; j < lv_obj_get_event_count(tile); ++j) {
+            lv_event_dsc_t *event = lv_obj_get_event_dsc(tile, j);
+            if (lv_event_dsc_get_cb(event) != callback) continue;
+            const char *key = lv_event_dsc_get_user_data(event);
+            if (key && !strcmp(key, action)) return tile;
+        }
+    }
+    return NULL;
+}
+
+static void console_cli_ui_help(void)
+{
+    printf("\n[TAB5/CLI] tab5 tabs | use internal|grove|usb|mbus | tiles | open <tile-id>\n"
+           "[TAB5/CLI] tab5 controls [offset] | describe|get|options|click|run|long|commit <gen:id>\n"
+           "[TAB5/CLI] tab5 set|append <gen:id> <value> | secret|newline <gen:id>\n"
+           "[TAB5/CLI] tab5 back | status\n"
+           "[TAB5/CLI] controls returns a generation-bound handle. Refresh after an action.\n"
+           "[TAB5/CLI] Use quotes for values with spaces. secret prompts without device echo.\n");
+}
+
+static bool console_cli_tab_available(tab_id_t tab)
+{
+    switch (tab) {
+    case TAB_INTERNAL: return true;
+    case TAB_GROVE: return grove_detected;
+    case TAB_USB: return usb_detected;
+    case TAB_MBUS: return mbus_detected && uart2_initialized;
+    default: return false;
+    }
+}
+
+static void console_cli_ui_execute(const tab5_ui_cli_request_t *request)
+{
+    if (request->action == TAB5_UI_CLI_HELP) {
+        console_cli_ui_help();
+        return;
+    }
+    if (request->action == TAB5_UI_CLI_TABS) {
+        for (tab_id_t tab = TAB_GROVE; tab <= TAB_INTERNAL; ++tab)
+            printf("[TAB5/CLI] TAB=%s AVAILABLE=%u SELECTED=%u\n",
+                   tab_transport_name(tab), (unsigned)console_cli_tab_available(tab),
+                   (unsigned)(tab == current_tab));
+        return;
+    }
+    if (request->action == TAB5_UI_CLI_USE) {
+        tab_id_t tab = request->tab == TAB5_UI_CLI_TAB_INTERNAL ? TAB_INTERNAL :
+                       request->tab == TAB5_UI_CLI_TAB_GROVE ? TAB_GROVE :
+                       request->tab == TAB5_UI_CLI_TAB_USB ? TAB_USB : TAB_MBUS;
+        if (!console_cli_tab_available(tab)) {
+            printf("[TAB5/CLI] ERROR %s unavailable\n", tab_transport_name(tab));
+            return;
+        }
+        tab_select(tab);
+        tab5_ui_cli_invalidate();
+        printf("[TAB5/CLI] selected %s\n", tab_transport_name(current_tab));
+        return;
+    }
+    if (request->action == TAB5_UI_CLI_TILES) {
+        const uint8_t first = current_tab == TAB_INTERNAL ? TO_AUDITOR : TO_WIFI_SCAN;
+        const uint8_t last = current_tab == TAB_INTERNAL ? TO_ADHOC : TO_ANALYZER;
+        for (uint8_t id = first; id <= last; ++id) {
+            const char *name = tool_order_action(id);
+            lv_obj_t *tile = console_cli_find_tile(id);
+            if (name) printf("[TAB5/CLI] TILE=%u AVAILABLE=%u NAME=%s\n",
+                             (unsigned)id,
+                             (unsigned)(tile && !lv_obj_has_flag(tile, LV_OBJ_FLAG_HIDDEN) &&
+                                        !lv_obj_has_state(tile, LV_STATE_DISABLED)),
+                             name);
+        }
+        return;
+    }
+    if (request->action == TAB5_UI_CLI_OPEN) {
+        tab_context_t *ctx = get_current_ctx();
+        lv_obj_t *page = current_tab == TAB_INTERNAL ? internal_tiles :
+                         (ctx ? ctx->tiles : NULL);
+        lv_obj_t *tile = console_cli_find_tile(request->tile_id);
+        if (!page || lv_obj_has_flag(page, LV_OBJ_FLAG_HIDDEN) || !tile ||
+            lv_obj_has_flag(tile, LV_OBJ_FLAG_HIDDEN) ||
+            lv_obj_has_state(tile, LV_STATE_DISABLED)) {
+            printf("[TAB5/CLI] ERROR tile unavailable; return to tiles or check module\n");
+            return;
+        }
+        lv_obj_scroll_to_view(tile, LV_ANIM_OFF);
+        lv_obj_send_event(tile, LV_EVENT_CLICKED, NULL);
+        tab5_ui_cli_invalidate();
+        printf("[TAB5/CLI] tile action dispatched; inspect tab5 status/controls\n");
+        return;
+    }
+    if (request->action == TAB5_UI_CLI_CONTROLS) {
+        tab5_ui_cli_list(request->offset, (int)current_tab, console_cli_write, NULL);
+        return;
+    }
+    if (request->action == TAB5_UI_CLI_BACK) {
+        bool handled = app_keyboard_navigation_escape(NULL);
+        tab5_ui_cli_invalidate();
+        printf("[TAB5/CLI] back %s\n", handled ? "dispatched" : "unavailable");
+        return;
+    }
+    if (request->action == TAB5_UI_CLI_STATUS) {
+        printf("[TAB5/CLI] TAB=%s GROVE=%u USB=%u MBUS=%u UART2=%u\n",
+               tab_transport_name(current_tab), (unsigned)grove_detected,
+               (unsigned)usb_detected, (unsigned)mbus_detected,
+               (unsigned)uart2_initialized);
+        if (current_tab != TAB_INTERNAL) {
+            tab_context_t *ctx = get_current_ctx();
+            printf("[TAB5/CLI] DEFENSE_PHASE=%u REMOTE_UNKNOWN=%u RX=%u ALERTS=%u TX_API=%u/%u/%u\n",
+                   (unsigned)ctx->detector_watch.phase,
+                   (unsigned)ctx->detector_watch.remote_state_unknown,
+                   ctx->detector_watch.defense_rx,
+                   ctx->detector_watch.defense_alerts,
+                   ctx->detector_watch.defense_tx_attempts,
+                   ctx->detector_watch.defense_tx_accepted,
+                   ctx->detector_watch.defense_tx_failed);
+        }
+        return;
+    }
+    tab5_ui_cli_control(request, (int)current_tab, console_cli_write, NULL);
+}
+
 static void defense_cli_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
-    tab5_defense_cli_request_t request;
-    if (defense_cli_queue && xQueueReceive(defense_cli_queue, &request, 0) == pdTRUE)
-        defense_cli_execute(&request);
+    console_cli_request_t request;
+    if (!console_cli_queue || xQueueReceive(console_cli_queue, &request, 0) != pdTRUE)
+        return;
+    bool independent = request.kind == CONSOLE_CLI_DEFENSE ?
+        request.command.defense.action == TAB5_DEFENSE_CLI_HELP ||
+        request.command.defense.action == TAB5_DEFENSE_CLI_USE :
+        request.command.ui.action == TAB5_UI_CLI_HELP ||
+        request.command.ui.action == TAB5_UI_CLI_TABS ||
+        request.command.ui.action == TAB5_UI_CLI_USE;
+    if (!independent && request.bound_tab != current_tab)
+        printf("[TAB5/CLI] ERROR tab changed before dispatch; retry on %s\n",
+               tab_transport_name(current_tab));
+    else if (request.kind == CONSOLE_CLI_DEFENSE)
+        defense_cli_execute(&request.command.defense);
+    else
+        console_cli_ui_execute(&request.command.ui);
+    memset(&request, 0, sizeof(request));
 }
 
 static int defense_cli_command(int argc, char **argv)
 {
-    tab5_defense_cli_request_t request;
-    if (!tab5_defense_cli_parse(argc, argv, &request)) {
+    console_cli_request_t request = {.kind = CONSOLE_CLI_DEFENSE};
+    if (!tab5_defense_cli_parse(argc, argv, &request.command.defense)) {
         defense_cli_show_help();
         return 1;
     }
-    if (!defense_cli_queue || xQueueSend(defense_cli_queue, &request, 0) != pdTRUE) {
-        printf("[TAB5] Defense command queue busy; retry.\n");
+    return console_cli_enqueue(&request) ? 0 : 1;
+}
+
+static int tab5_cli_command(int argc, char **argv)
+{
+    console_cli_request_t request = {.kind = CONSOLE_CLI_UI};
+    if (!tab5_ui_cli_parse(argc, argv, &request.command.ui)) {
+        console_cli_ui_help();
         return 1;
     }
-    return 0;
+    if (request.command.ui.action == TAB5_UI_CLI_SECRET) {
+        if (!console_cli_capture_tab(&request.bound_tab)) {
+            printf("[TAB5/CLI] ERROR display busy; retry\n");
+            return 1;
+        }
+        request.bound_tab_captured = true;
+        printf("[TAB5/CLI] SECRET_INPUT Enter value then Return; Ctrl-C cancels. Device echo is off.\nsecret> ");
+        fflush(stdout);
+        size_t used = 0;
+        bool overflow = false, cancelled = false;
+        for (;;) {
+            int ch = fgetc(stdin);
+            if (ch == EOF || ch == 3) { cancelled = true; break; }
+            if (ch == '\r' || ch == '\n') break;
+            if (ch == '\b' || ch == 127) {
+                if (used) request.command.ui.value[--used] = 0;
+                continue;
+            }
+            if (ch < 32) continue;
+            if (used + 1U < sizeof(request.command.ui.value))
+                request.command.ui.value[used++] = (char)ch;
+            else overflow = true;
+        }
+        printf("\n");
+        if (cancelled || overflow) {
+            memset(request.command.ui.value, 0, sizeof(request.command.ui.value));
+            printf("[TAB5/CLI] ERROR secret input %s\n",
+                   cancelled ? "cancelled" : "too long");
+            return 1;
+        }
+        request.command.ui.value[used] = 0;
+    }
+    bool queued = console_cli_enqueue(&request);
+    memset(request.command.ui.value, 0, sizeof(request.command.ui.value));
+    return queued ? 0 : 1;
 }
 
 static void defense_cli_start(void)
 {
-    defense_cli_queue = xQueueCreate(8, sizeof(tab5_defense_cli_request_t));
-    if (!defense_cli_queue) {
-        ESP_LOGE(TAG, "Could not allocate Defense CLI queue");
+    console_cli_queue = xQueueCreate(8, sizeof(console_cli_request_t));
+    if (!console_cli_queue) {
+        ESP_LOGE(TAG, "Could not allocate Tab5 CLI queue");
         return;
     }
     bsp_display_lock(0);
@@ -54473,9 +54708,18 @@ static void defense_cli_start(void)
         };
         err = esp_console_cmd_register(&command);
     }
+    if (err == ESP_OK) {
+        const esp_console_cmd_t command = {
+            .command = "tab5",
+            .help = "Control the Tab5 GUI through USB Serial/JTAG",
+            .hint = "help|tabs|use|tiles|open|controls|describe|options|get|set|append|secret|newline|commit|click|run|long|back|status",
+            .func = tab5_cli_command,
+        };
+        err = esp_console_cmd_register(&command);
+    }
     if (err == ESP_OK) err = esp_console_start_repl(repl);
-    if (err != ESP_OK) ESP_LOGE(TAG, "Defense USB CLI unavailable: %s", esp_err_to_name(err));
-    else ESP_LOGI(TAG, "Defense USB CLI ready: type 'defense help' on COM port");
+    if (err != ESP_OK) ESP_LOGE(TAG, "Tab5 USB CLI unavailable: %s", esp_err_to_name(err));
+    else ESP_LOGI(TAG, "Tab5 USB CLI ready: type 'tab5 help' or 'defense help'");
 }
 
 static void deauth_detector_network_cb(lv_event_t *e)

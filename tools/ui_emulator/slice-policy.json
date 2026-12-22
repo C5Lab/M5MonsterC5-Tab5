@@ -201,7 +201,7 @@
     "show_settings_page": "retain",
     "show_sd_admin_page": "unsupported"
   },
-  "source_sha256": "41e39c391431fa13f4189537726c19b681aa83f96c785e1c40585120e7235064",
+  "source_sha256": "b8e9035a8a43674af33f390753ea336b1120f44da44829dc41a5a784153d420a",
   "notes": {
     "retain": "Byte-exact firmware function; event registration wrapper records frozen IDs without replacing callbacks.",
     "adapter": "Explicit cooperative or virtual state implementation in runtime/application.c.",

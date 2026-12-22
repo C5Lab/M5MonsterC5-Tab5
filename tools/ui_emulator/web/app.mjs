@@ -203,6 +203,49 @@ try {
     onAbort: reason => { status.textContent = `Emulator stopped: ${reason}. Reset the demo to retry.`; },
   });
   if (!module._emu_init(Number(rotation.value))) throw new Error('Device initialization failed');
+  const cliForm = document.querySelector('#cli-form');
+  const cliInput = document.querySelector('#cli-input');
+  const cliOutput = document.querySelector('#cli-output');
+  const cliSecretForm = document.querySelector('#cli-secret-form');
+  const cliSecretInput = document.querySelector('#cli-secret-input');
+  let secretHandle = null;
+  const appendCli = (line, reply) => {
+    cliOutput.textContent = `${(cliOutput.textContent + '$ ' + line + '\n' + reply).slice(-20000)}`;
+    cliOutput.scrollTop = cliOutput.scrollHeight;
+  };
+  cliForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const command = cliInput.value.trim();
+    if (!command) return;
+    const shownCommand = command.replace(/^(tab5\s+(?:set|append)\s+\S+)\s+.+$/i, '$1 <redacted>');
+    const reply = module.ccall('emu_cli', 'string', ['string'], [command]);
+    appendCli(shownCommand, reply);
+    const match = /^tab5\s+secret\s+(\d+:\d+)$/i.exec(command);
+    if (match && reply.includes('SECRET_INPUT')) {
+      secretHandle = match[1];
+      cliSecretForm.hidden = false;
+      cliSecretInput.focus();
+    }
+    cliInput.value = '';
+    if (!secretHandle) cliInput.focus();
+  });
+  cliSecretForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!secretHandle) return;
+    const reply = module.ccall('emu_cli_secret', 'string', ['string', 'string'],
+                               [secretHandle, cliSecretInput.value]);
+    appendCli(`tab5 secret ${secretHandle} <hidden>`, reply);
+    cliSecretInput.value = '';
+    secretHandle = null;
+    cliSecretForm.hidden = true;
+    cliInput.focus();
+  });
+  document.querySelector('#cli-secret-cancel').addEventListener('click', () => {
+    cliSecretInput.value = '';
+    secretHandle = null;
+    cliSecretForm.hidden = true;
+    cliInput.focus();
+  });
   if(wifiCondition.value==='cancel'){module._emu_set_timing(1);timing.value='1';}
   canvas.width = module._emu_width();
   canvas.height = module._emu_height();
