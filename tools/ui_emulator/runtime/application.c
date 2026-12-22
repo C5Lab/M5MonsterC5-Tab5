@@ -225,6 +225,7 @@ static void app_config_command(int tab,const char *cmd) {
   app_deauth_scan_session[tab]=false;app_deauth_command_js(tab,cmd);
  }
  else if(strncmp(cmd,"deauth_detector",15)==0){app_deauth_command_js(tab,cmd);}
+  else if(strncmp(cmd,"defense ",8)==0){app_deauth_command_js(tab,cmd);}
  else if(strcmp(cmd,"start_antisurveillance")==0){/* driven from xTaskCreate + app_antisurv_tick */}
  else if(strncmp(cmd,"set_antisurv_sensitivity",24)==0){/* sensitivity is UI-only in the emulator */}
  else if(strcmp(cmd,"start_handshake")==0){/* driven from xTaskCreate + app_handshaker_tick */}
@@ -393,6 +394,7 @@ static void init_tab_context(tab_context_t *ctx) {
  if(!ctx->detector_watch.networks)
   ctx->detector_watch.networks=calloc(DETECTOR_WATCH_MAX,sizeof(detector_watch_network_t));
  detector_watch_reset(&ctx->detector_watch);
+ ctx->deauth_detector_defence_enabled=true;
  ctx->sd_card_present=true;
  ctx->has_subghz=(ctx==&mbus_ctx&&mbus_detected);
  ctx->has_nfc=(ctx==&mbus_ctx&&mbus_detected);

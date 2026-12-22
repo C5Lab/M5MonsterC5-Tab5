@@ -1,9 +1,8 @@
-"""Phase 4.7 Deauth Detector browser acceptance. Run only after rebuilding.
+"""Legacy deauth browser acceptance. Run only after rebuilding.
 
-The detector page renders byte-exact from firmware; Start sends
-"deauth_detector_v2" and its UART task is intercepted, so
-app_deauth_tick() feeds synthesized "[DEAUTH_V2] ..." lines through the
-production parser into the table.
+The Defence page renders byte-exact from firmware. After selecting its
+separate legacy mode, Start sends ``deauth_detector`` and the intercepted
+UART task feeds synthetic deauth lines through the production parser.
 """
 import re
 import unittest
@@ -35,7 +34,9 @@ class DeauthDetectorBrowser(unittest.TestCase):
     def open_detector(self, page):
         page.wait_for_function('globalThis.emulator?.measurements.frames>2')
         page.evaluate("globalThis.unavailable=[];addEventListener('emulator-unavailable',e=>unavailable.push(e.detail))")
-        click_text(page, 'Deauth\nDetector')
+        click_text(page, 'Defence')
+        # This acceptance checks the explicitly retained legacy mode.
+        click_text(page, 'Defense (uncheck for legacy deauth)')
 
     def test_start_detects_and_stop_freezes(self):
         with browser_session() as (browser, url):
@@ -45,7 +46,7 @@ class DeauthDetectorBrowser(unittest.TestCase):
             try:
                 page.goto(url)
                 self.open_detector(page)
-                self.assertIn('Deauth Detector', self.text(page))
+                self.assertIn('Defence', self.text(page))
                 self.click_binding(page, 'deauth_start_btn')
                 self.advance(page)
                 detected = self.rows(page)
@@ -63,7 +64,7 @@ class DeauthDetectorBrowser(unittest.TestCase):
                 self.assertEqual(self.observations(page), frozen)
                 # Back returns to the tiles.
                 self.click_binding(page, 'show_deauth_detector_page.back_btn')
-                self.assertIn('Deauth\nDetector', self.text(page))
+                self.assertIn('Defence', self.text(page))
                 self.assertEqual(page.evaluate('unavailable'), [])
                 self.assertEqual(errors, [])
             finally:
@@ -85,7 +86,7 @@ class DeauthDetectorBrowser(unittest.TestCase):
                 self.click_binding(page, 'show_deauth_detector_page.back_btn')
                 self.advance(page)
                 # Detection is stopped: reopening shows no growth beyond the frozen list.
-                click_text(page, 'Deauth\nDetector')
+                click_text(page, 'Defence')
                 frozen = self.observations(page)
                 self.advance(page)
                 self.assertEqual(self.observations(page), frozen)

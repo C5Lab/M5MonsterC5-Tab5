@@ -9,6 +9,10 @@ import {wpaFixtureBytes} from './wpa_auditor.mjs';
 
 const DETECTOR_TRACE_CONFIRM_MS=1000;
 const DETECTOR_TRACE_IDLE_RELEASE_MS=20000;
+const DEFENSE_SOURCES=['deauth','csa','wps','sae','trust','twin','pmkid'];
+/* Only this explicit offline fixture models a selected WPA2-PSK/CCMP AP.
+ * A generic "WPA2" scan label is insufficient evidence for a real decoy. */
+const DEFENSE_DECOY_FIXTURE_BSSID='02:20:77:00:00:01';
 const DETECTOR_CHANNELS=[
   1,2,3,4,5,6,7,8,9,10,11,12,13,14,
   36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,
@@ -25,7 +29,12 @@ const newDetectorState=()=>({
   defenceRequested:false,pmkidDecoy:false,defenceObservations:0,
   defenceTxPairs:0,defencePmkidM1:0,defenceResponses:0,
   defenceSatisfied:0,defenceErrors:0,defenceDropped:0,defenceSuppressed:0,
-  defenceLastResponse:null
+  defenceLastResponse:null,
+  defenseRunning:false,defenseActive:false,defenseTargets:[],defenseRx:0,
+  defenseSourceAlerts:Array(DEFENSE_SOURCES.length).fill(0),
+  defenseSourceEvents:Array(DEFENSE_SOURCES.length).fill(0),
+  defenseTxAttempts:0,defenseTxAccepted:0,defenseTxFailed:0,
+  defenseChannel:1
 });
 
 const clearTraceConfirmation=detector=>{
@@ -285,7 +294,8 @@ export class SimulatedDevice {
     const duration=this.#seed.settings?.scan_time_ms ?? 1000;
     if(!Number.isFinite(duration)||duration<=0) throw new Error('Invalid scan duration');
     const module=this.#module(moduleId);
-    if(module.detector.running)throw new Error('Module radio busy');
+    if(module.detector.running||module.detector.defenseRunning)
+      throw new Error('Module radio busy');
     if(this.#jobs.get(module.active)?.kind==='wps_pixie') {
       // A refused refresh must not pass the previous AP catalogue as new data.
       module.networks=[];module.selected=null;
@@ -312,7 +322,9 @@ export class SimulatedDevice {
     const cmd=String(command).trim();
     const emit=line=>detector.queue.push(line);
     if(cmd==='scan_networks') {
-      if(detector.running) {emit('Deauth detector already active. Use \'stop\' to stop it first.');return true;}
+      if(detector.running||detector.defenseRunning) {
+        emit('Radio monitor already active. Use stop first.');return true;
+      }
       detector.queue.length=0;
       try {
         detector.scanJob=this.scan(moduleId);
@@ -321,6 +333,13 @@ export class SimulatedDevice {
       return true;
     }
     if(cmd==='stop') {
+      if(detector.defenseRunning){
+        detector.queue.length=0;
+        emit('[DEFENSE] STOPPED OUTCOME=stopped');
+        detector.defenseRunning=false;
+        detector.defenseActive=false;
+        detector.defenseTargets=[];
+      }
       const detectorWasRunning=detector.running;
       if(detector.scanJob!==null && this.#jobs.get(detector.scanJob)?.state==='running') {
         this.cancel(detector.scanJob);
@@ -335,6 +354,49 @@ export class SimulatedDevice {
       detector.watchBssids=[];detector.channels=[];
       resetDetectorTrace(detector);
       resetDetectorDefence(detector);
+      return true;
+    }
+    if(cmd==='defense stop') {
+      detector.queue.length=0;
+      detector.defenseRunning=false;
+      detector.defenseActive=false;
+      detector.defenseTargets=[];
+      emit('[DEFENSE] STOPPED OUTCOME=stopped');
+      return true;
+    }
+    if(cmd==='defense status') {
+      const sourceCounts=DEFENSE_SOURCES.map((source,index)=>
+        `${source.toUpperCase()}=${detector.defenseSourceAlerts[index]}/${detector.defenseSourceEvents[index]}`).join(' ');
+      emit(`[DEFENSE] STATUS RUNNING=${detector.defenseRunning?1:0} STOPPING=0 RX=${detector.defenseRx} FILTERED=0 ${sourceCounts} SAE_COMMIT_PS_X10=0 SAE_TOKEN_PS_X10=0 RX_DROPS=0 OUTPUT_FAIL=0 CHANNELS=${detector.defenseTargets.length||11} DWELL_MS=300 CH=${detector.defenseChannel} TUNE_FAIL=0 TX_ATTEMPTS=${detector.defenseTxAttempts} TX_ACCEPTED=${detector.defenseTxAccepted} TX_FAILED=${detector.defenseTxFailed}`);
+      return true;
+    }
+    if(cmd.startsWith('defense start')) {
+      const match=/^defense start(?: --only (\d+(?: \d+)*))?( --active)?$/.exec(cmd);
+      if(!match || (match[2]&&!match[1])) {
+        emit('[DEFENSE] REJECTED OUTCOME=invalid');
+      } else if(detector.defenseRunning||detector.running||module.active!==null) {
+        emit('[DEFENSE] REJECTED OUTCOME=busy');
+      } else if(match[1]&&!detector.scanReady) {
+        emit('[DEFENSE] REJECTED OUTCOME=invalid');
+      } else {
+        const indices=match[1]?match[1].split(' ').map(Number):[];
+        const selected=indices.map(index=>module.networks[index-1]);
+        if(selected.some(network=>!network)||new Set(indices).size!==indices.length)
+          emit('[DEFENSE] REJECTED OUTCOME=invalid');
+        else {
+          detector.defenseRunning=true;
+          detector.defenseActive=!!match[2];
+          detector.defenseTargets=structuredClone(selected);
+          detector.defenseRx=0;
+          detector.defenseSourceAlerts.fill(0);
+          detector.defenseSourceEvents.fill(0);
+          detector.defenseTxAttempts=0;
+          detector.defenseTxAccepted=0;
+          detector.defenseTxFailed=0;
+          detector.defenseChannel=selected[0]?.channel??1;
+          emit(`[DEFENSE] ARMED TARGETS=${new Set(selected.map(n=>n.bssid)).size} ONLY=${indices.length?1:0} ACTIVE=${match[2]?1:0}`);
+        }
+      }
       return true;
     }
     const variant=cmd.split(/\s+/)[0];
@@ -444,7 +506,9 @@ export class SimulatedDevice {
       traceLastActivity,traceReleasedChannel,traceReleaseIdleMs,
       defenceRequested,pmkidDecoy,defenceObservations,defenceTxPairs,
       defencePmkidM1,defenceResponses,defenceSatisfied,defenceErrors,
-      defenceDropped,defenceSuppressed}=
+      defenceDropped,defenceSuppressed,defenseRunning,defenseActive,
+      defenseTargets,defenseRx,defenseSourceAlerts,defenseSourceEvents,
+      defenseTxAttempts,defenseTxAccepted,defenseTxFailed}=
       this.#module(moduleId).detector;
     return structuredClone({scanJob,scanReady,running,mode,details,watchBssids,channels,
       traceRequested,traceState,traceLocked:traceState==='locked',traceChannel,
@@ -453,7 +517,54 @@ export class SimulatedDevice {
       traceWindowMs:traceDeadline===null?null:Math.max(0,traceDeadline-this.#now),
       traceCandidates,defenceRequested,pmkidDecoy,defenceObservations,
       defenceTxPairs,defencePmkidM1,defenceResponses,defenceSatisfied,
-      defenceErrors,defenceDropped,defenceSuppressed});
+      defenceErrors,defenceDropped,defenceSuppressed,defenseRunning,defenseActive,
+      defenseTargets,defenseRx,defenseSourceAlerts,defenseSourceEvents,
+      defenseTxAttempts,defenseTxAccepted,defenseTxFailed});
+  }
+
+  /** Offline Defense UART fixture. Every line is synthetic and per-session. */
+  defenseObservation(moduleId,seq) {
+    const module=this.#module(moduleId),detector=module.detector;
+    if(!module.connected||!detector.defenseRunning||!Number.isSafeInteger(seq)||seq<0)
+      return '';
+    const targets=detector.defenseTargets.length?detector.defenseTargets:this.#seed.networks;
+    if(!targets.length)return '';
+    const target=detector.defenseActive?targets[0]:targets[seq%targets.length];
+    detector.defenseChannel=target.channel;
+    const eligible=detector.defenseActive&&
+      target.bssid.toUpperCase()===DEFENSE_DECOY_FIXTURE_BSSID&&target.security==='WPA2';
+    if(seq===4&&eligible) {
+      detector.defenseTxAttempts++;
+      detector.defenseTxAccepted++;
+      return `[DEFENSE] ACTION TYPE=decoy_pmkid_m1 BSSID=${target.bssid} CH=${target.channel} OUTCOME=tx_accepted`;
+    }
+    let kind='EVENT',source='csa',type='csa_target_seen',coverage=' LISTEN_MS=310 RX_DROPS=0';
+    if(detector.defenseActive&&seq<3) {
+      kind='ALERT';source='deauth';type='deauth_flood';coverage='';
+    } else if(detector.defenseActive&&seq===3) {
+      kind='ALERT';source='pmkid';type='pmkid_half_handshake';
+      coverage=' LISTEN_MS=2000 RX_DROPS=0';
+    } else switch(seq%8) {
+      case 0: kind='ALERT';source='deauth';type='deauth_flood';coverage='';break;
+      case 1: break;
+      case 2: kind='ALERT';source='sae';type='sae_commit_flood';coverage='';break;
+      case 3: kind='ALERT';source='wps';type='wps_pin_brute_suspect';coverage='';break;
+      case 4: kind='ALERT';source='pmkid';type='pmkid_half_handshake';
+        coverage=' LISTEN_MS=2000 RX_DROPS=0';break;
+      case 5: if(detector.defenseTargets.length){
+          kind='ALERT';source='twin';type='evil_twin_suspect';coverage='';
+        } else {source='pmkid';type='pmkid_m2_seen';coverage='';}break;
+      case 6: source='csa';type='csa_unverified';
+        coverage=' LISTEN_MS=120 RX_DROPS=1';break;
+      default: source='pmkid';type='pmkid_m2_seen';coverage='';
+    }
+    const bssid=source==='twin'?'02:22:77:00:00:01':target.bssid;
+    detector.defenseRx+=8; // Bounded demo counter, not measured radio traffic.
+    const index=DEFENSE_SOURCES.indexOf(source);
+    if(kind==='ALERT')detector.defenseSourceAlerts[index]++;
+    else detector.defenseSourceEvents[index]++;
+    return `[DEFENSE] ${kind} SOURCE=${source} TYPE=${type} BSSID=${bssid} `+
+      `CH=${target.channel} SEVERITY=${kind==='ALERT'?'warn':'info'}${coverage}`;
   }
 
   /** Deterministic JanOS Defence records for controlled emulator fixtures. */

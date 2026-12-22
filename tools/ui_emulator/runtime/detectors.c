@@ -56,7 +56,7 @@ static int transport_write_bytes_tab(tab_id_t tab,uart_port_t port,const char *d
 }
 
 EM_JS(int, app_deauth_line_js, (int tab, int seq, char *out, int size), {
- return stringToUTF8(emulatorDevice.deauthDetectorLine(tab, seq), out, size);
+ return stringToUTF8(emulatorDevice.detectorObservationLine(tab, seq), out, size);
 });
 EM_JS(int, app_deauth_pending_js, (int tab), {
  return emulatorDevice.detectorHasPendingObservation(tab) ? 1 : 0;

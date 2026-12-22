@@ -4,22 +4,34 @@ The emulator runs a retained slice of the real C/LVGL interface in WebAssembly,
 with synthetic networks, clients and an in-memory SD card. No device is required.
 See [progress and scope](../../docs/Live_Emulator_TODO.md).
 
-## Deauth Detector Defence and Forensics
+## Defense monitor on Pages
 
-The native Deauth Detector slice includes selected-network Defence, its strict
-status/Stop semantics, and the optional `[DEAUTH_FORENSIC/1]` evidence UI. The
-JS device/bridge can inject deterministic versioned forensic records before the
-corresponding V2 event. Leaving that fixture option disabled emits no forensic
-marker and exercises the compatible **Forensics unavailable for this firmware**
-state used with current JanOS.
+After deployment, open the [Pages emulator](https://c5lab.github.io/M5MonsterC5-Tab5/emulator/),
+choose GROVE, open **Defence** and leave **Defense** checked. Start
+without a scan to see synthetic `ALERT`, `EVENT` and changing `STATUS` records.
+The **S07 · Defence monitor** guide follows this path and waits for a visible
+`deauth_flood` suspicion. Stop freezes the session; Start begins a fresh one.
+After a confirmed Stop, the page returns to passive All networks. To restart
+on one AP, scan and select it again; Active decoy needs a new explicit
+confirmation. Save CSV and Clear belong to the separate legacy deauth table
+and are hidden in Defence.
 
-The browser still runs the production C parser, ownership checks, bounded model,
-statistics, filters, and LVGL rendering. The JS stream is protocol-shaped test
-data only: it does not simulate RF physics, identify a transmitter, communicate
-with JanOS, or prove device/UART behavior. Focused checks are:
+For selected APs, complete the screen's scan and choose a BSSID before Start.
+Only this mode can show an `evil_twin_suspect` fixture. The explicit active
+decoy choice is available for selected APs; the offline `NEON-BAZAAR` fixture
+models a WPA2-PSK/CCMP AP and can emit one synthetic `ACTION` after a spaced
+deauth/PMKID sequence. `tx_accepted` in this demo is simulated API telemetry,
+not a radio transmission. The standalone legacy deauth mode remains available
+by unchecking Defense. V2/Trace/Forensics are historical model fixtures and
+are no longer sent by this native screen.
+
+The browser runs the retained production C parser and LVGL page. Synthetic
+UART lines do not prove radio behavior, identify an attacker, or confirm a
+Pixie Dust attack. Focused checks are:
 
 ```bat
-node --test tools\ui_emulator\tests\*.test.mjs
+node --test tests\test_emulator_defense.mjs tests\test_emulator_queue2_system.mjs
+python tests\test_defense_uart_contract.py
 tools\ui_emulator\.venv\Scripts\python.exe -u tests\test_deauth_detector_v2_browser.py -v
 ```
 
@@ -359,9 +371,11 @@ tools\ui_emulator\.venv\Scripts\python.exe tools\ui_emulator\audit_coverage.py -
 
 Three previously-inert features now work as offline simulations (no real radio):
 
-- **Deauth Detector** tile (main WiFi menu): Start requests
-  `deauth_detector_v2`. **Selected networks** runs a fresh JanOS-shaped
-  scan; select one or more BSSIDs, then Start requests
+- **Defence** tile (main WiFi menu): its current native screen starts
+  `defense start` by default, with a separate legacy `deauth_detector` choice.
+  The historical V2 model fixture remains for earlier regression tests; the
+  native screen no longer sends V2 commands. In that fixture, **Selected
+  networks** runs a fresh JanOS-shaped scan; selecting BSSIDs requests
   `deauth_detector_v2 --only <indices>`. The model confirms the format
   with `[DETECTOR_INFO] format=deauth_v2` and emits one self-contained
   `[DEAUTH_V2]` record per DEAUTH observation, including claimed transmitter
@@ -387,12 +401,12 @@ Three previously-inert features now work as offline simulations (no real radio):
   with `detector_trace_supported: false` reproduces the older invalid `trace`
   index response. The old command and its
   exact `[DEAUTH]` output remain available; a scenario module with
-  `detector_v2_supported: false` rejects the unknown V2 command so the UI can
-  exercise its explicit legacy fallback. Selected mode becomes running only
+  `detector_v2_supported: false` rejects the unknown V2 command for the
+  historical fallback model. Selected mode becomes running only
   after strict ACK, V2-format, and complete WATCH proof; the WATCH timeout gets
-  its own full window after ACK+format. The Defence fixture mirrors current
-  JanOS by emitting strict WATCH proof before its start ACK; the native session
-  retains that proof without claiming running early. WATCH replies and
+  its own full window after ACK+format. The historical Defence fixture emits
+  strict WATCH proof before its start ACK; the old session model retains that
+  proof without claiming running early. WATCH replies and
   DEAUTH/CSA events remain filtered by BSSID. Repeated
   observations are grouped with counts and first/last times. Stop freezes the
   list; Clear removes it. Save CSV writes a snapshot to the emulator's volatile
@@ -415,12 +429,10 @@ browser test):
 powershell -ExecutionPolicy Bypass -File tools\ui_emulator\build.ps1 -Jobs 8
 tools\ui_emulator\.venv\Scripts\python.exe -m unittest tests.test_deauth_detector_csa tests.test_detector_history tests.test_detector_watch_logic
 node --test tests\test_emulator_detectors.mjs
+node --test tests\test_emulator_defense.mjs tests\test_emulator_queue2_system.mjs
+python tests\test_defense_uart_contract.py
 tools\ui_emulator\.venv\Scripts\python.exe -u tests\test_emulator_phase4_detectors.py -v
-tools\ui_emulator\.venv\Scripts\python.exe -u tests\test_deauth_detector_history_browser.py -v
 tools\ui_emulator\.venv\Scripts\python.exe -u tests\test_deauth_detector_v2_browser.py -v
-tools\ui_emulator\.venv\Scripts\python.exe -u tests\test_deauth_detector_watch_browser.py -v
-tools\ui_emulator\.venv\Scripts\python.exe -u tests\test_deauth_detector_csa_browser.py -v
-tools\ui_emulator\.venv\Scripts\python.exe -u tests\test_deauth_detector_header_browser.py -v
 tools\ui_emulator\.venv\Scripts\python.exe -u tests\verify_emulator_phase4_detectors.py
 ```
 

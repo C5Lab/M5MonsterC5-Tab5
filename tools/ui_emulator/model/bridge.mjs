@@ -60,7 +60,8 @@ export class BrowserDevice {
   detectorWrite(tab,command) {
     const module=this.module(tab);
     const cmd=String(command).trim();
-    if(cmd==='stop'||cmd==='scan_networks'||cmd.startsWith('deauth_detector'))
+    if(cmd==='stop'||cmd==='scan_networks'||cmd.startsWith('deauth_detector')||
+       cmd.startsWith('defense '))
       this.detectorPending.delete(module);
     return this.device.detectorCommand(module,command);
   }
@@ -69,6 +70,11 @@ export class BrowserDevice {
   }
   detectorHasPendingObservation(tab) {
     return (this.detectorPending.get(this.module(tab))?.length??0)>0;
+  }
+  detectorObservationLine(tab,seq) {
+    const module=this.module(tab);
+    return this.device.detectorStatus(module).defenseRunning
+      ?this.device.defenseObservation(module,seq):this.deauthDetectorLine(tab,seq);
   }
   // The retained parser consumes one JanOS-shaped observation per tick.
   deauthDetectorLine(tab,seq) {

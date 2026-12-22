@@ -93,6 +93,7 @@
     "uart_send_command_for_tab": "adapter",
     "style_tab_button": "retain",
     "update_tab_styles": "retain",
+    "tab_select": "retain",
     "tab_click_cb": "retain",
     "create_tab_containers": "retain",
     "create_tab_bar": "retain",
@@ -200,7 +201,7 @@
     "show_settings_page": "retain",
     "show_sd_admin_page": "unsupported"
   },
-  "source_sha256": "e865f5e6a07b2d54c7947fcb68e13df6837ff33b85c78232274022470f5461fb",
+  "source_sha256": "41e39c391431fa13f4189537726c19b681aa83f96c785e1c40585120e7235064",
   "notes": {
     "retain": "Byte-exact firmware function; event registration wrapper records frozen IDs without replacing callbacks.",
     "adapter": "Explicit cooperative or virtual state implementation in runtime/application.c.",

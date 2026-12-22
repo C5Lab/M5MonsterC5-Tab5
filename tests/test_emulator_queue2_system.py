@@ -31,10 +31,10 @@ class Queue2SystemBrowser(unittest.TestCase):
         for r in range(4):
             for anti in [False,True]:
                 with self.subTest(rotation=r,anti=anti):
-                    label='Anti-Surv' if anti else 'Deauth Detector';prefix='antisurv' if anti else 'deauth'
+                    label='Anti-Surv' if anti else 'Defence';prefix='antisurv' if anti else 'deauth'
                     self.begin('s07-'+('anti' if anti else 'detector'),r)
-                    click_text(p,'Anti-Surv' if anti else 'Deauth\nDetector');self.click(prefix+'_start_btn')
-                    self.title('Read new detector events');self.advance(3000);self.title('Stop detection')
+                    click_text(p,'Anti-Surv' if anti else 'Defence');self.click(prefix+'_start_btn')
+                    self.title('Read new detector events' if anti else 'Read a Defense suspicion');self.advance(3000);self.title('Stop detection')
                     self.click(prefix+'_stop_btn');self.title('Check stopped results');self.title('Restart detection')
                     self.click(prefix+'_start_btn');self.title('Read the restarted session');self.advance(3000)
                     self.title('Leave and stop detection');self.click('show_antisurv_page.back_btn' if anti else 'show_deauth_detector_page.back_btn')
@@ -104,8 +104,8 @@ class Queue2SystemBrowser(unittest.TestCase):
             self.title('Open the leave choice again');self.click('show_sd_admin_page.back');self.title('Stop and return')
             click_text(p,'Stop and back');self.finish();self.assertIsNone(p.evaluate('emulator.device.snapshot(0).active'))
     def test_detector_full_history_still_accepts_new_session_events(self):
-        p=self.page;self.begin('s07-detector',0);click_text(p,'Deauth\nDetector');self.click('deauth_start_btn')
-        self.title('Read new detector events');self.advance(100000);self.title('Stop detection')
+        p=self.page;self.begin('s07-detector',0);click_text(p,'Defence');self.click('deauth_start_btn')
+        self.title('Read a Defense suspicion');self.advance(100000);self.title('Stop detection')
         self.click('deauth_stop_btn');self.title('Restart detection');self.click('deauth_start_btn')
         self.title('Read the restarted session');self.advance(3000);self.title('Leave and stop detection')
         self.click('show_deauth_detector_page.back_btn')

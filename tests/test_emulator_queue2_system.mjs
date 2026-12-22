@@ -29,3 +29,13 @@ test('S07 old run and disconnection cannot credit detection',()=>{
  g.accept(s);assert.equal(g.step,0);g.accept({...s,detectorRun:4});assert.equal(g.step,1);
  g.accept({...s,detectorRun:4,grove:{connected:false},detectorCount:10});assert.equal(g.step,0);
 });
+test('S07 Defense guide requires a displayed suspicion from the current run',()=>{
+ const g=queue2System.find(x=>x.id==='s07-detector').create();
+ g.start({detectorRun:3});g.setContext({tab:0,visible:true});
+ const s={tab:0,epoch:g.epoch,grove:{connected:true},detectorRunning:true,
+   detectorRun:4,detectorEvents:0,timeMs:0,has:()=>false,bound:()=>true};
+ g.accept(s);assert.equal(g.step,1);
+ g.accept({...s,detectorEvents:1});assert.equal(g.step,1);
+ g.accept({...s,detectorEvents:1,has:text=>text.includes('Suspicion deauth/deauth_flood')});
+ assert.equal(g.step,2);
+});

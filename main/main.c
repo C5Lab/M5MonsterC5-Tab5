@@ -31,6 +31,8 @@
 #include "observer_options_ui.h"
 #include "janos_sniffer_session.h"
 #include "driver/uart.h"
+#include "esp_console.h"
+#include "tab5_defense_cli.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "bsp/m5stack_tab5.h"
@@ -566,6 +568,20 @@ typedef struct {
     uint64_t defence_errors;
     uint64_t defence_dropped;
     uint64_t defence_suppressed;
+    bool defense_mode;
+    bool defense_active;
+    unsigned defense_alerts;
+    unsigned defense_events;
+    unsigned defense_rx;
+    unsigned defense_filtered;
+    unsigned defense_rx_drops;
+    unsigned defense_channels;
+    unsigned defense_tx_attempts;
+    unsigned defense_tx_accepted;
+    unsigned defense_tx_failed;
+    unsigned defense_source_alerts[7];
+    unsigned defense_source_events[7];
+    char defense_last[160];
     char error[128];
 } detector_watch_session_t;
 // Detector watch model end
@@ -720,36 +736,17 @@ static bool detector_watch_build_command(const detector_watch_session_t *session
                                               "deauth_detector", out, out_size);
 }
 
-static bool detector_watch_build_v2_command(const detector_watch_session_t *session,
-                                             bool selected_mode, uint32_t generation,
-                                             bool trace,
-                                             char *out, size_t out_size)
+static bool detector_watch_build_defense_command(const detector_watch_session_t *session,
+                                                 bool selected_mode, uint32_t generation,
+                                                 bool active, char *out, size_t out_size)
 {
+    if (active && !selected_mode) return false;
     if (!detector_watch_build_named_command(session, selected_mode, generation,
-                                            "deauth_detector_v2", out, out_size))
-        return false;
-    if (!trace) return true;
+                                            "defense start", out, out_size)) return false;
+    if (!active) return true;
     size_t used = strlen(out);
-    int added = snprintf(out + used, out_size - used, " trace");
-    return added >= 0 && (size_t)added < out_size - used;
-}
-
-static bool detector_watch_build_mode_command(const detector_watch_session_t *session,
-                                               bool selected_mode,
-                                               uint32_t generation,
-                                               bool trace, bool defence,
-                                               bool pmkid_decoy, char *out,
-                                               size_t out_size)
-{
-    if (pmkid_decoy && !defence) return false;
-    if (defence && (!selected_mode || !trace)) return false;
-    if (!detector_watch_build_v2_command(session, selected_mode, generation,
-                                         trace, out, out_size)) return false;
-    if (!defence) return true;
-    size_t used = strlen(out);
-    int added = snprintf(out + used, out_size - used, " defence%s",
-                         pmkid_decoy ? " pmkid-decoy" : "");
-    return added >= 0 && (size_t)added < out_size - used;
+    int added = snprintf(out + used, out_size - used, " --active");
+    return added > 0 && (size_t)added < out_size - used;
 }
 
 static bool detector_watch_is_unrecognized_command(const char *line)
@@ -839,19 +836,6 @@ static void detector_watch_begin_start_details(detector_watch_session_t *session
                                                bool selected_mode, bool details)
 {
     detector_watch_begin_start_mode(session, selected_mode, details, false);
-}
-
-static void detector_watch_begin_start_v2_mode(detector_watch_session_t *session,
-                                                bool selected_mode, bool trace,
-                                                bool defence, bool pmkid_decoy)
-{
-    detector_watch_begin_start_mode(session, selected_mode, true,
-                                    trace || defence);
-    if (!session) return;
-    session->defence_requested = defence;
-    session->pmkid_decoy_requested = defence && pmkid_decoy;
-    session->defence_state = defence ? DETECTOR_DEFENCE_WAITING_ARM :
-                                       DETECTOR_DEFENCE_OFF;
 }
 
 static void detector_watch_begin_start(detector_watch_session_t *session, bool selected_mode)
@@ -1625,6 +1609,23 @@ static void detector_watch_connection_lost(detector_watch_session_t *session)
         session->defence_errors = previous.defence_errors;
         session->defence_dropped = previous.defence_dropped;
         session->defence_suppressed = previous.defence_suppressed;
+        session->defense_mode = previous.defense_mode;
+        session->defense_active = previous.defense_active;
+        session->defense_alerts = previous.defense_alerts;
+        session->defense_events = previous.defense_events;
+        session->defense_rx = previous.defense_rx;
+        session->defense_filtered = previous.defense_filtered;
+        session->defense_rx_drops = previous.defense_rx_drops;
+        session->defense_channels = previous.defense_channels;
+        session->defense_tx_attempts = previous.defense_tx_attempts;
+        session->defense_tx_accepted = previous.defense_tx_accepted;
+        session->defense_tx_failed = previous.defense_tx_failed;
+        memcpy(session->defense_source_alerts, previous.defense_source_alerts,
+               sizeof(session->defense_source_alerts));
+        memcpy(session->defense_source_events, previous.defense_source_events,
+               sizeof(session->defense_source_events));
+        memcpy(session->defense_last, previous.defense_last,
+               sizeof(session->defense_last));
     }
     snprintf(session->error, sizeof(session->error),
              "Detector UART disconnected; scan selection cleared");
@@ -3097,6 +3098,9 @@ typedef struct {
     lv_obj_t *deauth_detector_stop_btn;
     lv_obj_t *deauth_detector_status_label;
     lv_obj_t *deauth_detector_watch_label;
+    lv_obj_t *deauth_detector_activity_label;
+    lv_obj_t *deauth_forensic_card;
+    lv_obj_t *deauth_detector_table_header;
     lv_obj_t *deauth_detector_scan_btn;
     lv_obj_t *deauth_detector_network_list;
     lv_obj_t *deauth_detector_picker_overlay;
@@ -3158,6 +3162,10 @@ typedef struct {
     bool deauth_detector_line_overflow;
     int64_t deauth_detector_phase_started_us;
     int64_t deauth_detector_watch_started_us;
+    int64_t defense_last_status_us;
+    uint8_t defense_inactive_statuses;
+    uint8_t defense_recent_count;
+    char defense_recent[6][112];
     int64_t deauth_detector_last_ui_us;
     detector_watch_session_t detector_watch;
     TaskHandle_t deauth_detector_task;
@@ -4479,6 +4487,7 @@ static void init_tab_context(tab_context_t *ctx) {
         }
     }
     detector_watch_reset(&ctx->detector_watch);
+    ctx->deauth_detector_defence_enabled = true; // Default to the current JanOS contract.
 
     // BT devices
     if (!ctx->bt_devices) {
@@ -11242,11 +11251,9 @@ static void update_tab_styles(void)
                      COLOR_LAB5_MAGENTA);
 }
 
-// Tab click callback - hide/show containers instead of recreating
-static void tab_click_cb(lv_event_t *e)
+// Shared by the touch tabs and the USB CLI; run on the LVGL thread.
+static void tab_select(tab_id_t tab_id)
 {
-    tab_id_t tab_id = (tab_id_t)(uintptr_t)lv_event_get_user_data(e);
-
     if (tab_id == current_tab) return;  // Already on this tab
 
     ESP_LOGI(TAG, "Switching from tab %d to tab %lu", current_tab, (unsigned long)tab_id);
@@ -11304,6 +11311,11 @@ static void tab_click_cb(lv_event_t *e)
         lv_obj_clear_flag(new_ctx->tiles, LV_OBJ_FLAG_HIDDEN);
         new_ctx->current_visible_page = new_ctx->tiles;
     }
+}
+
+static void tab_click_cb(lv_event_t *e)
+{
+    tab_select((tab_id_t)(uintptr_t)lv_event_get_user_data(e));
 }
 
 // Create persistent tab containers (called once at startup)
@@ -20795,7 +20807,7 @@ static void create_uart_tiles_in_container(lv_obj_t *container, tab_context_t *c
         enable_red_team ? "Global WiFi\nAttacks" : "Global WiFi\nTests",
         COLOR_MATERIAL_RED, main_tile_event_cb, "Global WiFi Attacks");
     create_tile(tile_grid, LV_SYMBOL_SAVE, "Compromised\nData", COLOR_MATERIAL_GREEN, main_tile_event_cb, "Compromised Data");
-    create_tile(tile_grid, LV_SYMBOL_EYE_OPEN, "Deauth\nDetector", COLOR_MATERIAL_AMBER, main_tile_event_cb, "Deauth Detector");
+    create_tile(tile_grid, LV_SYMBOL_EYE_OPEN, "Defence", COLOR_MATERIAL_AMBER, main_tile_event_cb, "Deauth Detector");
     create_tile(tile_grid, LV_SYMBOL_BLUETOOTH, "Bluetooth", COLOR_MATERIAL_CYAN, main_tile_event_cb, "Bluetooth");
     create_tile(tile_grid, LV_SYMBOL_LOOP, "Network\nObserver", COLOR_MATERIAL_TEAL, main_tile_event_cb, "Network Observer");
     create_tile(tile_grid, LV_SYMBOL_WIFI, "Karma", COLOR_MATERIAL_ORANGE, main_tile_event_cb, "Karma");
@@ -51952,7 +51964,10 @@ static bool deauth_detector_send_bound(tab_context_t *ctx, const char *command)
     int newline = written == (int)length
                       ? transport_write_bytes_tab(tab, port, "\r\n", 2) : 0;
     if (written != (int)length || newline != 2) return false;
-    ESP_LOGI(TAG, "[%s] Detector TX: %s", tab_transport_name(tab), command);
+    if (strcmp(command, "defense status") == 0)
+        ESP_LOGD(TAG, "[%s] Detector TX: %s", tab_transport_name(tab), command);
+    else
+        ESP_LOGI(TAG, "[%s] Detector TX: %s", tab_transport_name(tab), command);
     return true;
 }
 
@@ -52117,7 +52132,8 @@ static void deauth_detector_render_status(tab_context_t *ctx)
                          : "Ready for all channels; press Start";
             break;
         case DETECTOR_WATCH_STARTING:
-            status = watch->selected_mode && watch->start_ack_seen &&
+            status = watch->defense_mode ? "Starting defense... waiting for ARMED" :
+                     watch->selected_mode && watch->start_ack_seen &&
                              (!watch->details_requested || watch->details_confirmed) &&
                              !watch->watch_verified
                          ? "Start acknowledged; waiting for BSSID WATCH confirmation"
@@ -52128,7 +52144,10 @@ static void deauth_detector_render_status(tab_context_t *ctx)
                                      : "Starting... waiting for JanOS confirmation";
             break;
         case DETECTOR_WATCH_RUNNING:
-            status = watch->selected_mode && !watch->watch_verified
+            status = watch->defense_mode
+                          ? (watch->defense_active ? "Defense active decoy enabled" :
+                             "Defense passive observation") :
+                     watch->selected_mode && !watch->watch_verified
                          ? "Start acknowledged; waiting for BSSID WATCH confirmation"
                          : "Detector running";
             break;
@@ -52300,7 +52319,7 @@ static void deauth_detector_render_status(tab_context_t *ctx)
     bool selection_ready = watch->phase == DETECTOR_WATCH_READY &&
                            watch->scan_complete && watch->selected_count > 0;
     if (ctx->deauth_detector_all_btn) {
-        if (busy || watch->remote_state_unknown || ctx->deauth_detector_defence_enabled)
+        if (busy || watch->remote_state_unknown)
             lv_obj_add_state(ctx->deauth_detector_all_btn, LV_STATE_DISABLED);
         else lv_obj_clear_state(ctx->deauth_detector_all_btn, LV_STATE_DISABLED);
     }
@@ -52314,7 +52333,7 @@ static void deauth_detector_render_status(tab_context_t *ctx)
     if (ctx->deauth_detector_start_btn) {
         if (busy || watch->remote_state_unknown || !watch->networks ||
             (ctx->deauth_detector_selected_mode && !selection_ready) ||
-            (ctx->deauth_detector_defence_enabled &&
+            (ctx->deauth_detector_pmkid_enabled &&
              (!ctx->deauth_detector_selected_mode || !selection_ready)))
             lv_obj_add_state(ctx->deauth_detector_start_btn, LV_STATE_DISABLED);
         else lv_obj_clear_state(ctx->deauth_detector_start_btn, LV_STATE_DISABLED);
@@ -52335,6 +52354,7 @@ static void deauth_detector_render_status(tab_context_t *ctx)
         else lv_obj_clear_state(ctx->deauth_detector_scan_btn, LV_STATE_DISABLED);
     }
     if (ctx->deauth_detector_trace_checkbox) {
+        lv_obj_add_flag(ctx->deauth_detector_trace_checkbox, LV_OBJ_FLAG_HIDDEN);
         if (ctx->deauth_detector_trace_enabled || ctx->deauth_detector_defence_enabled)
             lv_obj_add_state(ctx->deauth_detector_trace_checkbox, LV_STATE_CHECKED);
         else
@@ -52370,7 +52390,8 @@ static void deauth_detector_render_status(tab_context_t *ctx)
             lv_obj_add_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_CHECKED);
         else
             lv_obj_clear_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_CHECKED);
-        if (mode_frozen || !ctx->deauth_detector_defence_enabled)
+        if (mode_frozen || !ctx->deauth_detector_defence_enabled ||
+            !ctx->deauth_detector_selected_mode || !selection_ready)
             lv_obj_add_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_DISABLED);
         else
             lv_obj_clear_state(ctx->deauth_detector_pmkid_checkbox, LV_STATE_DISABLED);
@@ -52390,7 +52411,95 @@ static void deauth_detector_render_status(tab_context_t *ctx)
             lv_obj_add_state(ctx->deauth_detector_picker_rescan_btn, LV_STATE_DISABLED);
         else lv_obj_clear_state(ctx->deauth_detector_picker_rescan_btn, LV_STATE_DISABLED);
     }
+    bool defense_view = ctx->deauth_detector_defence_enabled ||
+        (watch->defense_mode && ctx->deauth_detector_task_active);
+    // CSV storage belongs to the legacy grouped deauth table, not to the
+    // bounded Defence alert/event summary shown on this page.
+    if (ctx->deauth_detector_save_btn) {
+        if (defense_view) lv_obj_add_flag(ctx->deauth_detector_save_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(ctx->deauth_detector_save_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ctx->deauth_detector_clear_btn) {
+        if (defense_view) lv_obj_add_flag(ctx->deauth_detector_clear_btn, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(ctx->deauth_detector_clear_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ctx->deauth_detector_storage_label) {
+        if (defense_view) lv_obj_add_flag(ctx->deauth_detector_storage_label, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(ctx->deauth_detector_storage_label, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ctx->deauth_detector_count_label) {
+        if (defense_view)
+            lv_label_set_text_fmt(ctx->deauth_detector_count_label,
+                "Defence alerts %u | events %u | RX %u | drops %u",
+                watch->defense_alerts, watch->defense_events,
+                watch->defense_rx, watch->defense_rx_drops);
+        else
+            lv_label_set_text_fmt(ctx->deauth_detector_count_label,
+                "Observed: %llu DEAUTH | %llu CSA | Latest groups: %d/%d",
+                (unsigned long long)ctx->deauth_total_deauth,
+                (unsigned long long)ctx->deauth_total_csa,
+                ctx->deauth_entry_count, DEAUTH_DETECTOR_MAX_ENTRIES);
+    }
+    if (ctx->deauth_detector_activity_label) {
+        if (defense_view) {
+            char activity[768];
+            size_t used = (size_t)snprintf(activity, sizeof(activity),
+                "Recent Defence observations (%u):", ctx->defense_recent_count);
+            for (size_t i = 0; i < ctx->defense_recent_count && used < sizeof(activity); ++i) {
+                int added = snprintf(activity + used, sizeof(activity) - used,
+                                     "\n%s", ctx->defense_recent[i]);
+                if (added < 0 || (size_t)added >= sizeof(activity) - used) break;
+                used += (size_t)added;
+            }
+            if (!ctx->defense_recent_count)
+                snprintf(activity + used, sizeof(activity) - used,
+                         "\nNo alert or event received yet");
+            lv_label_set_text(ctx->deauth_detector_activity_label, activity);
+            lv_obj_clear_flag(ctx->deauth_detector_activity_label, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(ctx->deauth_detector_activity_label, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (ctx->deauth_forensic_card) {
+        if (defense_view) lv_obj_add_flag(ctx->deauth_forensic_card, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(ctx->deauth_forensic_card, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ctx->deauth_detector_table_header) {
+        if (defense_view) lv_obj_add_flag(ctx->deauth_detector_table_header, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(ctx->deauth_detector_table_header, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ctx->deauth_detector_table) {
+        if (defense_view) lv_obj_add_flag(ctx->deauth_detector_table, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_clear_flag(ctx->deauth_detector_table, LV_OBJ_FLAG_HIDDEN);
+    }
     deauth_forensic_render_summary(ctx);
+    if (ctx->deauth_detector_defence_enabled ||
+        (watch->defense_mode && ctx->deauth_detector_task_active)) {
+        if (ctx->deauth_forensic_summary_label)
+            lv_obj_add_flag(ctx->deauth_forensic_summary_label, LV_OBJ_FLAG_HIDDEN);
+        if (ctx->deauth_detector_watch_label)
+            lv_label_set_text_fmt(ctx->deauth_detector_watch_label,
+                "Defense %s | alerts %u events %u | RX %u filtered %u drops %u | "
+                "channels %u | TX API %u/%u/%u\n"
+                "D %u/%u C %u/%u W %u/%u S %u/%u T %u/%u Twin %u/%u P %u/%u\n%s",
+                watch->phase == DETECTOR_WATCH_STOPPED ? "stopped" :
+                ctx->deauth_detector_pmkid_enabled ? "active decoy" : "passive",
+                watch->defense_alerts, watch->defense_events, watch->defense_rx,
+                watch->defense_filtered, watch->defense_rx_drops,
+                watch->defense_channels, watch->defense_tx_attempts,
+                watch->defense_tx_accepted, watch->defense_tx_failed,
+                watch->defense_source_alerts[0], watch->defense_source_events[0],
+                watch->defense_source_alerts[1], watch->defense_source_events[1],
+                watch->defense_source_alerts[2], watch->defense_source_events[2],
+                watch->defense_source_alerts[3], watch->defense_source_events[3],
+                watch->defense_source_alerts[4], watch->defense_source_events[4],
+                watch->defense_source_alerts[5], watch->defense_source_events[5],
+                watch->defense_source_alerts[6], watch->defense_source_events[6],
+                watch->defense_last[0] ? watch->defense_last :
+                "No observation yet; alerts are suspicions, not attribution");
+    }
+    else if (ctx->deauth_forensic_summary_label)
+        lv_obj_clear_flag(ctx->deauth_forensic_summary_label, LV_OBJ_FLAG_HIDDEN);
     if (ctx->deauth_detector_network_list) {
         bool show_network_list = ctx->deauth_detector_picker_overlay &&
                                  ctx->deauth_detector_selected_mode &&
@@ -52553,6 +52662,8 @@ static bool deauth_detector_picker_open(tab_context_t *ctx)
 static void deauth_detector_set_error(tab_context_t *ctx, const char *reason)
 {
     if (!ctx) return;
+    ESP_LOGE(TAG, "[%s] Detector error: %s", tab_transport_name(ctx->deauth_detector_bound_tab),
+             reason ? reason : "Detector error");
     ctx->detector_watch.phase = DETECTOR_WATCH_ERROR;
     ctx->detector_watch.running = false;
     ctx->deauth_detector_running = false;
@@ -52704,9 +52815,338 @@ static void deauth_detector_scan_task(void *arg)
     vTaskDelete(NULL);
 }
 
+static bool defense_uart_field(const char *line, const char *name,
+                               char *out, size_t capacity)
+{
+    if (!line || !name || !out || capacity < 2) return false;
+    size_t name_len = strlen(name);
+    const char *p = line;
+    while ((p = strchr(p, ' ')) != NULL) {
+        ++p;
+        if (strncmp(p, name, name_len) != 0 || p[name_len] != '=') continue;
+        p += name_len + 1;
+        size_t length = strcspn(p, " \r\n");
+        if (!length || length >= capacity) return false;
+        memcpy(out, p, length);
+        out[length] = '\0';
+        return true;
+    }
+    return false;
+}
+
+static bool defense_uart_number(const char *line, const char *name, unsigned *out)
+{
+    char field[16];
+    if (!out || !defense_uart_field(line, name, field, sizeof(field))) return false;
+    unsigned value = 0;
+    for (const char *p = field; *p; ++p) {
+        if (!isdigit((unsigned char)*p) ||
+            value > (UINT_MAX - (unsigned)(*p - '0')) / 10U) return false;
+        value = value * 10U + (unsigned)(*p - '0');
+    }
+    *out = value;
+    return true;
+}
+
+static bool defense_uart_pair(const char *line, const char *name,
+                              unsigned *alerts, unsigned *events)
+{
+    char field[32];
+    if (!alerts || !events || !defense_uart_field(line, name, field, sizeof(field))) return false;
+    char *slash = strchr(field, '/');
+    if (!slash || strchr(slash + 1, '/')) return false;
+    *slash = '\0';
+    char first[48], second[48];
+    snprintf(first, sizeof(first), " X=%s", field);
+    snprintf(second, sizeof(second), " X=%s", slash + 1);
+    return defense_uart_number(first, "X", alerts) &&
+           defense_uart_number(second, "X", events);
+}
+
+static bool defense_uart_suspicion_type(const char *type)
+{
+    static const char *const known[] = {
+        "deauth_flood", "evil_twin_suspect", "csa_redirect_empty", "sae_commit_flood",
+        "sae_token_burst_suspect", "wps_pin_brute_suspect", "pmkid_half_handshake"
+    };
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); ++i)
+        if (strcmp(type, known[i]) == 0) return true;
+    return false;
+}
+
+static bool defense_uart_source_known(const char *source)
+{
+    static const char *const known[] = {
+        "deauth", "csa", "wps", "sae", "trust", "twin", "pmkid"
+    };
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); ++i)
+        if (strcmp(source, known[i]) == 0) return true;
+    return false;
+}
+
+static void deauth_detector_clear_stopped_selection(tab_context_t *ctx)
+{
+    // detector_watch_stop() invalidates the scan selection. Drop the UI's
+    // selected/active choices too, so another Start is a passive all-channel
+    // session unless the operator performs a fresh scan and confirmation.
+    ctx->detector_watch.selected_mode = false;
+    ctx->detector_watch.defense_active = false;
+    ctx->deauth_detector_selected_mode = false;
+    ctx->deauth_detector_pmkid_enabled = false;
+}
+
+static void deauth_detector_process_defense_line(tab_context_t *ctx, const char *line)
+{
+    detector_watch_session_t *watch = &ctx->detector_watch;
+    const char *p = detector_watch_status_payload(line);
+    if (!p) return;
+    if (strstr(p, "Unrecognized command") == p &&
+        watch->phase == DETECTOR_WATCH_STARTING) {
+        watch->phase = DETECTOR_WATCH_ERROR;
+        watch->running = false;
+        watch->remote_state_unknown = false;
+        snprintf(watch->error, sizeof(watch->error),
+                 "Firmware does not support defense");
+        ctx->deauth_detector_task_active = false;
+    } else if (strncmp(p, "[DEFENSE] ", 10) != 0) {
+        return;
+    } else {
+        p += 10;
+        unsigned targets, only, active;
+        if (strncmp(p, "ARMED ", 6) == 0 &&
+            watch->phase == DETECTOR_WATCH_STARTING) {
+            bool matches = defense_uart_number(p, "TARGETS", &targets) &&
+            defense_uart_number(p, "ONLY", &only) &&
+            defense_uart_number(p, "ACTIVE", &active) &&
+            only == (unsigned)watch->selected_mode &&
+            active == (unsigned)watch->defense_active &&
+            (only ? targets == (unsigned)watch->selected_count : targets == 0);
+            if (matches) {
+                watch->phase = DETECTOR_WATCH_RUNNING;
+                watch->running = true;
+                ctx->defense_inactive_statuses = 0;
+                watch->remote_state_unknown = false;
+                watch->watch_verified = watch->selected_mode;
+                snprintf(watch->defense_last, sizeof(watch->defense_last),
+                         "Session armed: %s%s", watch->selected_mode ? "selected AP" : "all channels",
+                         watch->defense_active ? ", active decoy enabled" : ", passive observation");
+                ctx->deauth_detector_running = true;
+            } else {
+                watch->phase = DETECTOR_WATCH_ERROR;
+                watch->remote_state_unknown = true;
+                ctx->deauth_detector_stop_requested = true;
+                ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+                snprintf(watch->error, sizeof(watch->error), "Defense ARMED mismatch; stopping");
+                if (!deauth_detector_send_bound(ctx, "defense stop"))
+                    ctx->deauth_detector_task_active = false;
+            }
+        } else if (strncmp(p, "REJECTED ", 9) == 0) {
+            char outcome[32];
+            if (defense_uart_field(p, "OUTCOME", outcome, sizeof(outcome))) {
+                watch->phase = DETECTOR_WATCH_ERROR;
+                watch->running = false;
+                watch->remote_state_unknown = false;
+                snprintf(watch->error, sizeof(watch->error),
+                         "Defense rejected: %s", outcome);
+                ctx->deauth_detector_task_active = false;
+                ctx->deauth_detector_running = false;
+            }
+        } else if (strncmp(p, "STOPPED ", 8) == 0) {
+            char outcome[32];
+            if (defense_uart_field(p, "OUTCOME", outcome, sizeof(outcome))) {
+                if (strcmp(outcome, "stopped") == 0 &&
+                    watch->phase == DETECTOR_WATCH_ERROR &&
+                    ctx->deauth_detector_stop_requested) {
+                    watch->running = false;
+                    watch->remote_state_unknown = false;
+                } else if (strcmp(outcome, "stopped") == 0) {
+                    detector_watch_stop(watch);
+                } else {
+                    watch->phase = DETECTOR_WATCH_ERROR;
+                    watch->running = false;
+                    watch->remote_state_unknown = false;
+                    snprintf(watch->error, sizeof(watch->error),
+                             "Defense stopped: %s", outcome);
+                }
+                if (strcmp(outcome, "stopped") == 0) {
+                    deauth_detector_clear_stopped_selection(ctx);
+                    snprintf(watch->defense_last, sizeof(watch->defense_last),
+                             "JanOS confirmed Defense stopped");
+                } else
+                    snprintf(watch->defense_last, sizeof(watch->defense_last),
+                             "Defense ended: %s", outcome);
+                ctx->deauth_detector_task_active = false;
+                ctx->deauth_detector_running = false;
+            }
+        } else if (strncmp(p, "STATUS ", 7) == 0) {
+            unsigned running, stopping;
+            if (defense_uart_number(p, "RUNNING", &running) &&
+                defense_uart_number(p, "STOPPING", &stopping) &&
+                running <= 1 && stopping <= 1) {
+                if (running) {
+                    if (ctx->defense_inactive_statuses != 0)
+                        snprintf(watch->defense_last, sizeof(watch->defense_last),
+                                 "JanOS confirms Defense running; awaiting observations");
+                    ctx->defense_inactive_statuses = 0;
+                }
+                (void)defense_uart_number(p, "RX", &watch->defense_rx);
+                (void)defense_uart_number(p, "FILTERED", &watch->defense_filtered);
+                (void)defense_uart_number(p, "RX_DROPS", &watch->defense_rx_drops);
+                (void)defense_uart_number(p, "CHANNELS", &watch->defense_channels);
+                (void)defense_uart_number(p, "TX_ATTEMPTS", &watch->defense_tx_attempts);
+                (void)defense_uart_number(p, "TX_ACCEPTED", &watch->defense_tx_accepted);
+                (void)defense_uart_number(p, "TX_FAILED", &watch->defense_tx_failed);
+                static const char *const names[7] = {
+                    "DEAUTH", "CSA", "WPS", "SAE", "TRUST", "TWIN", "PMKID"
+                };
+                for (size_t i = 0; i < 7; ++i)
+                    (void)defense_uart_pair(p, names[i],
+                        &watch->defense_source_alerts[i],
+                        &watch->defense_source_events[i]);
+                if (stopping) watch->phase = DETECTOR_WATCH_STOPPING;
+                else if (!running && watch->phase == DETECTOR_WATCH_RUNNING &&
+                         !ctx->deauth_detector_stop_requested) {
+                    /* A late STATUS from an earlier run has no generation tag.
+                     * Confirm the remote inactive state before ending this run. */
+                    if (ctx->defense_inactive_statuses < 2)
+                        ++ctx->defense_inactive_statuses;
+                    if (ctx->defense_inactive_statuses == 1) {
+                        snprintf(watch->defense_last, sizeof(watch->defense_last),
+                                 "JanOS reports Defense inactive; checking again");
+                    } else {
+                        watch->phase = DETECTOR_WATCH_ERROR;
+                        watch->running = false;
+                        watch->remote_state_unknown = false;
+                        ctx->deauth_detector_running = false;
+                        ctx->deauth_detector_task_active = false;
+                        snprintf(watch->error, sizeof(watch->error),
+                                 "JanOS reports Defense stopped (RUNNING=0)");
+                    }
+                }
+            }
+        } else if ((strncmp(p, "ALERT ", 6) == 0 ||
+                    strncmp(p, "EVENT ", 6) == 0) &&
+                   watch->phase == DETECTOR_WATCH_RUNNING &&
+                   !ctx->deauth_detector_stop_requested) {
+            bool alert = p[0] == 'A';
+            char source[24], type[48], bssid[18], severity[12];
+            unsigned channel;
+            if (defense_uart_field(p, "SOURCE", source, sizeof(source)) &&
+                defense_uart_field(p, "TYPE", type, sizeof(type)) &&
+                defense_uart_field(p, "BSSID", bssid, sizeof(bssid)) &&
+                detector_watch_mac_valid(bssid) &&
+                defense_uart_number(p, "CH", &channel) && channel >= 1 && channel <= 233 &&
+                defense_uart_field(p, "SEVERITY", severity, sizeof(severity)) &&
+                (strcmp(severity, "info") == 0 || strcmp(severity, "warn") == 0 ||
+                 strcmp(severity, "alert") == 0)) {
+                unsigned listen_ms, drops;
+                bool coverage = defense_uart_number(p, "LISTEN_MS", &listen_ms) &&
+                                defense_uart_number(p, "RX_DROPS", &drops);
+                bool suspicion = alert && defense_uart_source_known(source) &&
+                                 defense_uart_suspicion_type(type);
+                if (coverage)
+                    snprintf(watch->defense_last, sizeof(watch->defense_last),
+                             "%s %s/%s %s CH%u listen=%ums drops=%u",
+                             suspicion ? "Suspicion" : "Observation", source, type,
+                             bssid, channel, listen_ms, drops);
+                else
+                    snprintf(watch->defense_last, sizeof(watch->defense_last),
+                             "%s %s/%s %s CH%u", suspicion ? "Suspicion" : "Observation",
+                             source, type, bssid, channel);
+                if (alert) {
+                    if (watch->defense_alerts < UINT_MAX) watch->defense_alerts++;
+                    if (suspicion) alert_chime_play(ALERT_TONE_ALARM);
+                } else if (watch->defense_events < UINT_MAX) watch->defense_events++;
+                if (strspn(source, "abcdefghijklmnopqrstuvwxyz") == strlen(source) &&
+                    strspn(type, "abcdefghijklmnopqrstuvwxyz0123456789_") == strlen(type)) {
+                    if (ctx->defense_recent_count < 6) ++ctx->defense_recent_count;
+                    memmove(ctx->defense_recent[1], ctx->defense_recent[0],
+                            (ctx->defense_recent_count - 1) * sizeof(ctx->defense_recent[0]));
+                    snprintf(ctx->defense_recent[0], sizeof(ctx->defense_recent[0]),
+                             "%s %s | %s | CH%u",
+                             alert ? "ALERT" : "EVENT", type, bssid, channel);
+                }
+            }
+        } else if (strncmp(p, "ACTION ", 7) == 0 &&
+                   watch->phase == DETECTOR_WATCH_RUNNING && watch->defense_active) {
+            char type[48], outcome[24];
+            if (defense_uart_field(p, "TYPE", type, sizeof(type)) &&
+                defense_uart_field(p, "OUTCOME", outcome, sizeof(outcome)) &&
+                strcmp(type, "decoy_pmkid_m1") == 0 &&
+                (strcmp(outcome, "tx_accepted") == 0 ||
+                 strcmp(outcome, "tx_failed") == 0)) {
+                snprintf(watch->defense_last, sizeof(watch->defense_last),
+                         "Decoy %s (driver API; RF unverified)", outcome);
+            }
+        }
+    }
+    bsp_display_lock(0);
+    deauth_detector_render_status(ctx);
+    bsp_display_unlock();
+}
+
 static void deauth_detector_process_line(tab_context_t *ctx, const char *line)
 {
     detector_watch_session_t *watch = &ctx->detector_watch;
+    if (watch->defense_mode) {
+        detector_watch_phase_t previous_phase = watch->phase;
+        deauth_detector_process_defense_line(ctx, line);
+        const char *payload = detector_watch_status_payload(line);
+        const char *port_name = tab_transport_name(ctx->deauth_detector_bound_tab);
+        static const char *const phase_names[] = {
+            "stopped", "scanning", "ready", "starting", "running", "stopping", "error"
+        };
+        const char *phase_name = watch->phase <= DETECTOR_WATCH_ERROR
+            ? phase_names[watch->phase] : "unknown";
+        if (payload && strncmp(payload, "[DEFENSE] STATUS ", 17) == 0) {
+            unsigned channel = 0, remote_running = 0, remote_stopping = 0;
+            unsigned dwell_ms = 0, tune_fail = 0, output_fail = 0;
+            unsigned sae_commit_ps_x10 = 0, sae_token_ps_x10 = 0;
+            bool running_valid = defense_uart_number(payload, "RUNNING", &remote_running);
+            bool stopping_valid = defense_uart_number(payload, "STOPPING", &remote_stopping);
+            (void)defense_uart_number(payload, "CH", &channel);
+            (void)defense_uart_number(payload, "DWELL_MS", &dwell_ms);
+            (void)defense_uart_number(payload, "TUNE_FAIL", &tune_fail);
+            (void)defense_uart_number(payload, "OUTPUT_FAIL", &output_fail);
+            (void)defense_uart_number(payload, "SAE_COMMIT_PS_X10", &sae_commit_ps_x10);
+            (void)defense_uart_number(payload, "SAE_TOKEN_PS_X10", &sae_token_ps_x10);
+            ESP_LOGI(TAG, "[%s] Defense status: %s parsed=%u remote_run=%u stop=%u "
+                     "RX=%u filtered=%u drops=%u alerts=%u events=%u "
+                     "hop_channels=%u CH=%u dwell=%ums tune_fail=%u output_fail=%u "
+                     "TX API=%u/%u/%u",
+                     port_name, phase_name, (unsigned)(running_valid && stopping_valid),
+                     remote_running, remote_stopping,
+                     watch->defense_rx, watch->defense_filtered, watch->defense_rx_drops,
+                     watch->defense_alerts, watch->defense_events,
+                     watch->defense_channels, channel, dwell_ms, tune_fail, output_fail,
+                     watch->defense_tx_attempts, watch->defense_tx_accepted,
+                     watch->defense_tx_failed);
+            ESP_LOGI(TAG, "[%s] Defense sources A/E: deauth=%u/%u csa=%u/%u "
+                     "wps=%u/%u sae=%u/%u trust=%u/%u twin=%u/%u pmkid=%u/%u "
+                     "SAE rate x10 commit/token=%u/%u",
+                     port_name,
+                     watch->defense_source_alerts[0], watch->defense_source_events[0],
+                     watch->defense_source_alerts[1], watch->defense_source_events[1],
+                     watch->defense_source_alerts[2], watch->defense_source_events[2],
+                     watch->defense_source_alerts[3], watch->defense_source_events[3],
+                     watch->defense_source_alerts[4], watch->defense_source_events[4],
+                     watch->defense_source_alerts[5], watch->defense_source_events[5],
+                     watch->defense_source_alerts[6], watch->defense_source_events[6],
+                     sae_commit_ps_x10, sae_token_ps_x10);
+            if (!running_valid || !stopping_valid ||
+                (remote_running == 0 && ctx->defense_inactive_statuses <= 2))
+                ESP_LOGW(TAG, "[%s] Defense raw STATUS: %.500s", port_name, payload);
+        } else if (payload && (strncmp(payload, "[DEFENSE] ", 10) == 0 ||
+                               strncmp(payload, "Unrecognized command", 20) == 0)) {
+            ESP_LOGI(TAG, "[%s] Defense RX: %.240s", port_name, payload);
+        }
+        if (previous_phase != watch->phase)
+            ESP_LOGI(TAG, "[%s] Defense phase %s -> %s; remote_unknown=%d",
+                     port_name, previous_phase <= DETECTOR_WATCH_ERROR
+                         ? phase_names[previous_phase] : "unknown", phase_name,
+                     watch->remote_state_unknown);
+        return;
+    }
     if (detector_forensic_is_candidate_line(line)) {
         detector_forensic_row_t forensic = {0};
         if (detector_forensic_parse_line(line, &forensic)) {
@@ -52894,6 +53334,24 @@ static void deauth_detector_process_line(tab_context_t *ctx, const char *line)
     bsp_display_unlock();
 }
 
+static const char *deauth_detector_stop_command(const tab_context_t *ctx)
+{
+    return ctx && ctx->detector_watch.defense_mode ? "defense stop" : "stop";
+}
+
+/* A Stop retry is requested by the LVGL task, but the monitor task must own
+ * the console mutex before it writes and later releases the bound UART. */
+static void deauth_detector_prepare_stop_retry(tab_context_t *ctx)
+{
+    snprintf(ctx->deauth_detector_command, sizeof(ctx->deauth_detector_command),
+             "%s", deauth_detector_stop_command(ctx));
+    detector_watch_begin_stop(&ctx->detector_watch);
+    ctx->deauth_detector_stop_requested = true;
+    ctx->deauth_detector_start_sent = false;
+    ctx->deauth_detector_phase_started_us = esp_timer_get_time();
+    ctx->deauth_detector_task_active = true;
+}
+
 static void deauth_detector_poll(tab_context_t *ctx)
 {
     if (!ctx || !ctx->deauth_detector_task_active) return;
@@ -52905,11 +53363,12 @@ static void deauth_detector_poll(tab_context_t *ctx)
         deauth_detector_release_console(ctx);
         return;
     }
-    if (ctx->deauth_detector_selected_mode && ctx->detector_watch.scan_complete &&
+    if (!ctx->deauth_detector_stop_requested &&
+        ctx->deauth_detector_selected_mode && ctx->detector_watch.scan_complete &&
         ctx->detector_watch.scan_generation !=
             atomic_load(&detector_scan_epoch[(size_t)ctx->deauth_detector_bound_tab])) {
         if (ctx->deauth_detector_start_sent && !ctx->deauth_detector_stop_requested)
-            (void)deauth_detector_send_bound(ctx, "stop");
+            (void)deauth_detector_send_bound(ctx, deauth_detector_stop_command(ctx));
         ctx->deauth_detector_task_active = false;
         detector_watch_connection_lost(&ctx->detector_watch);
         deauth_detector_set_error(ctx, "Detector selection invalidated by a new scan");
@@ -52959,6 +53418,13 @@ static void deauth_detector_poll(tab_context_t *ctx)
         }
     }
     int64_t now = esp_timer_get_time();
+    if (ctx->detector_watch.defense_mode &&
+        ctx->detector_watch.phase == DETECTOR_WATCH_RUNNING &&
+        !ctx->deauth_detector_stop_requested &&
+        now - ctx->defense_last_status_us >= 5000000) {
+        if (deauth_detector_send_bound(ctx, "defense status"))
+            ctx->defense_last_status_us = now;
+    }
     if (ctx->detector_watch.phase == DETECTOR_WATCH_STARTING &&
         ctx->deauth_detector_watch_started_us > 0 &&
         now - ctx->deauth_detector_watch_started_us > 5000000) {
@@ -52967,7 +53433,7 @@ static void deauth_detector_poll(tab_context_t *ctx)
         ctx->deauth_detector_running = false;
         ctx->deauth_detector_stop_requested = true;
         ctx->deauth_detector_phase_started_us = now;
-        (void)deauth_detector_send_bound(ctx, "stop");
+        (void)deauth_detector_send_bound(ctx, deauth_detector_stop_command(ctx));
         bsp_display_lock(0);
         deauth_detector_render_status(ctx);
         bsp_display_unlock();
@@ -52978,13 +53444,16 @@ static void deauth_detector_poll(tab_context_t *ctx)
         detector_watch_timeout(&ctx->detector_watch);
         ctx->deauth_detector_stop_requested = true;
         ctx->deauth_detector_phase_started_us = now;
-        (void)deauth_detector_send_bound(ctx, "stop");
+        (void)deauth_detector_send_bound(ctx, deauth_detector_stop_command(ctx));
         bsp_display_lock(0);
         deauth_detector_render_status(ctx);
         bsp_display_unlock();
     }
     if (ctx->deauth_detector_stop_requested &&
         now - ctx->deauth_detector_phase_started_us > 5000000) {
+        ESP_LOGW(TAG, "[%s] %s Stop confirmation timeout; remote state unknown",
+                 tab_transport_name(ctx->deauth_detector_bound_tab),
+                 ctx->detector_watch.defense_mode ? "Defense" : "Detector");
         if (ctx->detector_watch.phase == DETECTOR_WATCH_STOPPING ||
             ctx->detector_watch.phase == DETECTOR_WATCH_ERROR)
             detector_watch_stop_unconfirmed(&ctx->detector_watch);
@@ -53009,8 +53478,10 @@ static void deauth_detector_poll(tab_context_t *ctx)
 static void deauth_detector_task(void *arg)
 {
     tab_context_t *ctx = (tab_context_t *)arg;
-    ESP_LOGI(TAG, "[%s] Detector session started on port %d",
+    ESP_LOGI(TAG, "[%s] Detector %s task started on port %d",
              tab_transport_name(ctx->deauth_detector_bound_tab),
+             ctx->deauth_detector_stop_requested && !ctx->deauth_detector_start_sent
+                 ? "Stop retry" : "session",
              ctx->deauth_detector_bound_port);
     while (ctx && ctx->deauth_detector_task_active) {
         deauth_detector_poll(ctx);
@@ -53018,6 +53489,9 @@ static void deauth_detector_task(void *arg)
     }
     if (ctx) {
         deauth_detector_release_console(ctx);
+        ESP_LOGI(TAG, "[%s] Detector task exiting: phase=%d remote_unknown=%d",
+                 tab_transport_name(ctx->deauth_detector_bound_tab),
+                 ctx->detector_watch.phase, ctx->detector_watch.remote_state_unknown);
         ctx->deauth_detector_task = NULL;
         bsp_display_lock(0);
         deauth_detector_render_status(ctx);
@@ -53047,26 +53521,44 @@ static void deauth_detector_start_cb(lv_event_t *e)
         return;
     }
     uint32_t generation = atomic_load(&detector_scan_epoch[(size_t)tab]);
-    bool defence = ctx->deauth_detector_defence_enabled;
-    bool trace = ctx->deauth_detector_trace_enabled || defence;
-    if (!detector_watch_build_mode_command(&ctx->detector_watch,
-                                           ctx->deauth_detector_selected_mode,
-                                           generation, trace, defence,
-                                           ctx->deauth_detector_pmkid_enabled,
-                                           ctx->deauth_detector_command,
-                                           sizeof(ctx->deauth_detector_command))) {
-        deauth_detector_set_error(ctx, defence
-            ? "Select protected networks first"
-            : "Select BSSID from a fresh completed JanOS scan");
+    bool defense = ctx->deauth_detector_defence_enabled;
+    bool command_ready = defense
+        ? detector_watch_build_defense_command(&ctx->detector_watch,
+              ctx->deauth_detector_selected_mode, generation,
+              ctx->deauth_detector_pmkid_enabled,
+              ctx->deauth_detector_command, sizeof(ctx->deauth_detector_command))
+        : detector_watch_build_command(&ctx->detector_watch,
+              ctx->deauth_detector_selected_mode, generation,
+              ctx->deauth_detector_command, sizeof(ctx->deauth_detector_command));
+    if (!command_ready) {
+        deauth_detector_set_error(ctx, "Select BSSID from a fresh completed JanOS scan");
         return;
     }
     if (++ctx->deauth_detector_command_generation == 0)
         ++ctx->deauth_detector_command_generation;
-    detector_watch_begin_start_v2_mode(&ctx->detector_watch,
-                                       ctx->deauth_detector_selected_mode,
-                                       trace, defence,
-                                       ctx->deauth_detector_pmkid_enabled);
+    detector_watch_begin_start(&ctx->detector_watch,
+                               ctx->deauth_detector_selected_mode);
+    ctx->detector_watch.defense_mode = defense;
+    ctx->detector_watch.defense_active = defense && ctx->deauth_detector_pmkid_enabled;
+    ctx->detector_watch.defense_alerts = 0;
+    ctx->detector_watch.defense_events = 0;
+    ctx->detector_watch.defense_rx = 0;
+    ctx->detector_watch.defense_filtered = 0;
+    ctx->detector_watch.defense_rx_drops = 0;
+    ctx->detector_watch.defense_channels = 0;
+    ctx->detector_watch.defense_tx_attempts = 0;
+    ctx->detector_watch.defense_tx_accepted = 0;
+    ctx->detector_watch.defense_tx_failed = 0;
+    memset(ctx->detector_watch.defense_source_alerts, 0,
+           sizeof(ctx->detector_watch.defense_source_alerts));
+    memset(ctx->detector_watch.defense_source_events, 0,
+           sizeof(ctx->detector_watch.defense_source_events));
+    ctx->detector_watch.defense_last[0] = '\0';
     ctx->deauth_detector_watch_started_us = 0;
+    ctx->defense_last_status_us = esp_timer_get_time();
+    ctx->defense_inactive_statuses = 0;
+    ctx->defense_recent_count = 0;
+    memset(ctx->defense_recent, 0, sizeof(ctx->defense_recent));
     ctx->deauth_detector_start_sent = false;
     ctx->deauth_detector_stop_requested = false;
     ctx->deauth_detector_line_pos = 0;
@@ -53094,11 +53586,12 @@ static void deauth_detector_request_stop(tab_context_t *ctx)
         if (!ctx->deauth_detector_start_sent) {
             ctx->deauth_detector_task_active = false;
             detector_watch_stop(&ctx->detector_watch);
+            deauth_detector_clear_stopped_selection(ctx);
         } else {
             ctx->deauth_detector_stop_requested = true;
             detector_watch_begin_stop(&ctx->detector_watch);
             ctx->deauth_detector_phase_started_us = esp_timer_get_time();
-            if (!deauth_detector_send_bound(ctx, "stop")) {
+            if (!deauth_detector_send_bound(ctx, deauth_detector_stop_command(ctx))) {
                 ctx->deauth_detector_task_active = false;
                 ctx->detector_watch.remote_state_unknown = true;
                 deauth_detector_set_error(ctx, "Stop could not be sent on detector UART");
@@ -53111,27 +53604,20 @@ static void deauth_detector_request_stop(tab_context_t *ctx)
                 ctx, "Bound detector transport unavailable; Stop retry not sent");
         } else {
             // A physical reconnect may restore the exact captured Grove/MBus
-            // transport. USB additionally requires the captured generation,
-            // so a different USB connection cannot receive this session's Stop.
+            // transport. USB additionally requires the captured generation.
+            // Schedule the bound Stop for the worker so mutex take/give stay
+            // on the same task, including when a previous Stop timed out.
             ctx->deauth_detector_link_lost = false;
-            if (!deauth_detector_claim_console(ctx) ||
-                !deauth_detector_send_bound(ctx, "stop")) {
-                deauth_detector_release_console(ctx);
-                deauth_detector_set_error(ctx, "Stop retry could not be sent on detector UART");
-            } else {
-                detector_watch_begin_stop(&ctx->detector_watch);
-                ctx->deauth_detector_stop_requested = true;
-                ctx->deauth_detector_start_sent = true;
-                ctx->deauth_detector_phase_started_us = esp_timer_get_time();
-                ctx->deauth_detector_task_active = true;
-                if (xTaskCreate(deauth_detector_task, "deauth_det", 6144, ctx, 5,
-                                &ctx->deauth_detector_task) != pdPASS) {
-                    ctx->deauth_detector_task_active = false;
-                    ctx->deauth_detector_task = NULL;
-                    deauth_detector_release_console(ctx);
-                    deauth_detector_set_error(ctx,
-                                              "Cannot monitor Stop retry on detector UART");
-                }
+            ESP_LOGW(TAG, "[%s] %s Stop retry queued on bound UART",
+                     tab_transport_name(ctx->deauth_detector_bound_tab),
+                     ctx->detector_watch.defense_mode ? "Defense" : "Detector");
+            deauth_detector_prepare_stop_retry(ctx);
+            if (xTaskCreate(deauth_detector_task, "deauth_det", 6144, ctx, 5,
+                            &ctx->deauth_detector_task) != pdPASS) {
+                ctx->deauth_detector_task_active = false;
+                ctx->deauth_detector_task = NULL;
+                deauth_detector_set_error(ctx,
+                                          "Cannot monitor Stop retry on detector UART");
             }
         }
     }
@@ -53346,6 +53832,9 @@ static void deauth_detector_pmkid_confirm_cb(lv_event_t *e)
 {
     tab_context_t *ctx = lv_event_get_user_data(e);
     if (!ctx || !ctx->deauth_detector_defence_enabled ||
+        !ctx->deauth_detector_selected_mode ||
+        !ctx->detector_watch.scan_complete ||
+        ctx->detector_watch.selected_count < 1 ||
         ctx->deauth_detector_task_active || ctx->detector_watch.remote_state_unknown)
         return;
     ctx->deauth_detector_pmkid_enabled = true;
@@ -53373,13 +53862,13 @@ static bool deauth_detector_pmkid_warning_open(tab_context_t *ctx)
     lv_obj_set_style_pad_row(popup, 14, 0);
 
     lv_obj_t *title = lv_label_create(popup);
-    lv_label_set_text(title, "Enable PMKID Lab?");
+    lv_label_set_text(title, "Enable active decoy?");
     lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(title, COLOR_MATERIAL_AMBER, 0);
     lv_obj_t *warning = lv_label_create(popup);
     lv_label_set_text(warning,
-        "PMKID Lab is experimental. Legitimate joins are indistinguishable from harvesting at this layer. "
-        "Enable it only for controlled networks in a controlled RF laboratory. This is evidence and deception, not attack prevention.");
+        "Active decoy may transmit one synthetic PMKID-M1 after a gated pattern. "
+        "Use only for an explicitly selected AP under your control. An API acceptance does not prove RF delivery.");
     lv_obj_set_width(warning, lv_pct(100));
     lv_label_set_long_mode(warning, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_color(warning, ui_text_color(), 0);
@@ -53407,7 +53896,7 @@ static bool deauth_detector_pmkid_warning_open(tab_context_t *ctx)
     lv_obj_add_event_cb(confirm, deauth_detector_pmkid_confirm_cb,
                         LV_EVENT_CLICKED, ctx);
     lv_obj_t *confirm_label = lv_label_create(confirm);
-    lv_label_set_text(confirm_label, "Enable PMKID Lab");
+    lv_label_set_text(confirm_label, "Enable active decoy");
     lv_obj_center(confirm_label);
     return true;
 }
@@ -53431,14 +53920,6 @@ static void deauth_detector_defence_cb(lv_event_t *e)
     if (!enabled) {
         ctx->deauth_detector_pmkid_enabled = false;
         deauth_detector_pmkid_close(ctx);
-    } else {
-        ctx->deauth_detector_trace_enabled = true;
-        if (!ctx->deauth_detector_selected_mode) {
-            ctx->deauth_detector_selected_mode = true;
-            deauth_detector_render_status(ctx);
-            deauth_detector_scan_cb(e);
-            return;
-        }
     }
     deauth_detector_render_status(ctx);
 }
@@ -53683,13 +54164,13 @@ static void deauth_forensic_open_cb(lv_event_t *e)
 static void deauth_detector_all_cb(lv_event_t *e)
 {
     tab_context_t *ctx = lv_event_get_user_data(e);
-    if (!ctx || ctx->deauth_detector_defence_enabled ||
-        ctx->detector_watch.remote_state_unknown ||
+    if (!ctx || ctx->detector_watch.remote_state_unknown ||
         ctx->deauth_detector_task_active || ctx->deauth_detector_scan_active ||
         ctx->deauth_detector_task || ctx->deauth_detector_scan_task) return;
     deauth_detector_picker_close(ctx);
-    if (!ctx->deauth_detector_defence_enabled)
-        ctx->deauth_detector_selected_mode = false;
+    ctx->deauth_detector_selected_mode = false;
+    ctx->deauth_detector_pmkid_enabled = false;
+    deauth_detector_pmkid_close(ctx);
     deauth_detector_render_status(ctx);
 }
 
@@ -53711,9 +54192,8 @@ static void deauth_detector_selected_cb(lv_event_t *e)
     deauth_detector_scan_cb(e); // Each entry into selected mode gets a fresh JanOS scan.
 }
 
-static void deauth_detector_scan_cb(lv_event_t *e)
+static void deauth_detector_start_scan(tab_context_t *ctx)
 {
-    tab_context_t *ctx = lv_event_get_user_data(e);
     if (!ctx || !ctx->deauth_detector_selected_mode ||
         ctx->detector_watch.remote_state_unknown || ctx->deauth_detector_task_active ||
         ctx->deauth_detector_scan_active || ctx->deauth_detector_task ||
@@ -53741,6 +54221,261 @@ static void deauth_detector_scan_cb(lv_event_t *e)
         deauth_detector_set_error(ctx, "Could not create detector scan task");
     }
     deauth_detector_render_status(ctx);
+}
+
+static void deauth_detector_scan_cb(lv_event_t *e)
+{
+    deauth_detector_start_scan(e ? lv_event_get_user_data(e) : NULL);
+}
+
+/* USB CLI requests are copied into a queue and executed on the LVGL thread.
+ * This shares the exact scan/start/stop state machine and UART mutex with touch. */
+static QueueHandle_t defense_cli_queue;
+
+static void defense_cli_show_help(void)
+{
+    printf("\n[TAB5] defense use grove|usb|mbus | open | scan | networks | status\n"
+           "[TAB5] defense start all | start --only <scan index> [--active] | stop\n"
+           "[TAB5] Start uses the current Tab5 port. --only requires a fresh completed scan.\n"
+           "[TAB5] --active is for an explicitly selected AP under your control; TX API is not RF proof.\n");
+}
+
+static const char *defense_cli_ui_control_state(lv_obj_t *control)
+{
+    if (!control || !lv_obj_is_valid(control)) return "unavailable";
+    if (lv_obj_has_flag(control, LV_OBJ_FLAG_HIDDEN)) return "hidden";
+    return lv_obj_has_state(control, LV_STATE_DISABLED) ? "disabled" : "enabled";
+}
+
+static void defense_cli_show_status(tab_context_t *ctx)
+{
+    const detector_watch_session_t *watch = &ctx->detector_watch;
+    static const char *const phases[] = {
+        "stopped", "scanning", "ready", "starting", "running", "stopping", "error"
+    };
+    const char *phase = watch->phase <= DETECTOR_WATCH_ERROR
+        ? phases[watch->phase] : "unknown";
+    printf("\n[TAB5] %s phase=%s defense=%u active=%u selected=%d scan_complete=%u "
+           "remote_unknown=%u\n",
+           tab_transport_name(current_tab), phase, (unsigned)watch->defense_mode,
+           (unsigned)watch->defense_active, watch->selected_count,
+           (unsigned)watch->scan_complete, (unsigned)watch->remote_state_unknown);
+    printf("[TAB5] RX=%u filtered=%u drops=%u alerts=%u events=%u channels=%u "
+           "TX_API=%u/%u/%u\n",
+           watch->defense_rx, watch->defense_filtered, watch->defense_rx_drops,
+           watch->defense_alerts, watch->defense_events, watch->defense_channels,
+           watch->defense_tx_attempts, watch->defense_tx_accepted,
+           watch->defense_tx_failed);
+    printf("[TAB5] deauth=%u/%u csa=%u/%u wps=%u/%u sae=%u/%u trust=%u/%u "
+           "twin=%u/%u pmkid=%u/%u\n",
+           watch->defense_source_alerts[0], watch->defense_source_events[0],
+           watch->defense_source_alerts[1], watch->defense_source_events[1],
+           watch->defense_source_alerts[2], watch->defense_source_events[2],
+           watch->defense_source_alerts[3], watch->defense_source_events[3],
+           watch->defense_source_alerts[4], watch->defense_source_events[4],
+           watch->defense_source_alerts[5], watch->defense_source_events[5],
+           watch->defense_source_alerts[6], watch->defense_source_events[6]);
+    if (watch->defense_last[0]) printf("[TAB5] latest: %s\n", watch->defense_last);
+    if (watch->error[0]) printf("[TAB5] error: %s\n", watch->error);
+    printf("[TAB5] UI start=%s stop=%s all=%s selected=%s save=%s clear=%s\n",
+           defense_cli_ui_control_state(ctx->deauth_detector_start_btn),
+           defense_cli_ui_control_state(ctx->deauth_detector_stop_btn),
+           defense_cli_ui_control_state(ctx->deauth_detector_all_btn),
+           defense_cli_ui_control_state(ctx->deauth_detector_selected_btn),
+           defense_cli_ui_control_state(ctx->deauth_detector_save_btn),
+           defense_cli_ui_control_state(ctx->deauth_detector_clear_btn));
+}
+
+static void defense_cli_execute(const tab5_defense_cli_request_t *request)
+{
+    if (request->action == TAB5_DEFENSE_CLI_HELP) {
+        defense_cli_show_help();
+        return;
+    }
+    if (request->action == TAB5_DEFENSE_CLI_USE) {
+        tab_id_t tab = !strcmp(request->tab, "mbus") ? TAB_MBUS :
+                       !strcmp(request->tab, "usb") ? TAB_USB : TAB_GROVE;
+        bool available = tab == TAB_MBUS ? mbus_detected && uart2_initialized :
+                         tab == TAB_USB ? usb_detected : grove_detected;
+        if (!available) {
+            printf("\n[TAB5] %s is not detected; connect JanOS and retry.\n",
+                   tab_transport_name(tab));
+            return;
+        }
+        tab_select(tab);
+        printf("\n[TAB5] selected %s\n", tab_transport_name(tab));
+        return;
+    }
+    if (current_tab < TAB_GROVE || current_tab > TAB_MBUS) {
+        printf("\n[TAB5] Select a JanOS port first: defense use mbus|grove|usb\n");
+        return;
+    }
+    tab_context_t *ctx = get_current_ctx();
+    detector_watch_session_t *watch = &ctx->detector_watch;
+    if (request->action == TAB5_DEFENSE_CLI_STATUS) {
+        defense_cli_show_status(ctx);
+        return;
+    }
+    if (request->action == TAB5_DEFENSE_CLI_NETWORKS) {
+        if (!watch->scan_complete) {
+            printf("\n[TAB5] No completed Defense scan on %s.\n",
+                   tab_transport_name(current_tab));
+            return;
+        }
+        printf("\n[TAB5] %s scan generation %lu: %d networks\n",
+               tab_transport_name(current_tab), (unsigned long)watch->scan_generation,
+               watch->count);
+        for (int i = 0; i < watch->count; ++i) {
+            const detector_watch_network_t *network = &watch->networks[i];
+            char ssid[sizeof(network->ssid)];
+            size_t j = 0;
+            while (j + 1 < sizeof(ssid) && network->ssid[j]) {
+                unsigned char c = (unsigned char)network->ssid[j];
+                ssid[j] = c >= 32 && c < 127 ? (char)c : '?';
+                ++j;
+            }
+            ssid[j] = '\0';
+            printf("[TAB5] %3d CH%-3d %s %s%s\n", network->index,
+                   network->channel, network->bssid, ssid,
+                   network->selected ? " [selected]" : "");
+        }
+        return;
+    }
+    if (request->action == TAB5_DEFENSE_CLI_OPEN) {
+        show_deauth_detector_page();
+        printf("\n[TAB5] Defence page opened on %s\n",
+               tab_transport_name(current_tab));
+        return;
+    }
+    if (request->action == TAB5_DEFENSE_CLI_STOP) {
+        if (!ctx->deauth_detector_task_active && !ctx->deauth_detector_scan_active &&
+            !watch->remote_state_unknown) {
+            printf("\n[TAB5] No running Defense session on %s\n",
+                   tab_transport_name(current_tab));
+            return;
+        }
+        deauth_detector_request_stop(ctx);
+        printf("\n[TAB5] Stop requested on %s; wait for JanOS STOPPED/status.\n",
+               tab_transport_name(current_tab));
+        return;
+    }
+    if (!ctx->deauth_detector_page) show_deauth_detector_page();
+    if (!ctx->deauth_detector_page || ctx->deauth_detector_task_active ||
+        ctx->deauth_detector_scan_active || ctx->deauth_detector_task ||
+        ctx->deauth_detector_scan_task || watch->remote_state_unknown) {
+        printf("\n[TAB5] Defense port busy or remote state unknown; use status/stop.\n");
+        return;
+    }
+    if (request->action == TAB5_DEFENSE_CLI_SCAN) {
+        ctx->deauth_detector_selected_mode = true;
+        ctx->deauth_detector_defence_enabled = true;
+        ctx->deauth_detector_pmkid_enabled = false;
+        deauth_detector_render_status(ctx);
+        deauth_detector_start_scan(ctx);
+        printf("\n[TAB5] Scan %s on %s\n",
+               ctx->deauth_detector_scan_active ? "requested" : "failed",
+               tab_transport_name(current_tab));
+        return;
+    }
+    if (request->action == TAB5_DEFENSE_CLI_START_ONLY) {
+        uint32_t generation = atomic_load(&detector_scan_epoch[(size_t)current_tab]);
+        if (watch->phase != DETECTOR_WATCH_READY || !watch->scan_complete ||
+            watch->scan_generation != generation) {
+            printf("\n[TAB5] Start rejected: complete a fresh Defense scan first.\n");
+            return;
+        }
+        bool found = false;
+        for (int i = 0; i < watch->count; ++i)
+            if (watch->networks[i].index == request->index) found = true;
+        if (!found) {
+            printf("\n[TAB5] Start rejected: scan index %d is absent.\n",
+                   request->index);
+            return;
+        }
+        for (int i = 0; i < watch->count; ++i)
+            watch->networks[i].selected = false;
+        watch->selected_count = 0;
+        if (!detector_watch_select(watch, request->index, true)) {
+            printf("\n[TAB5] Start rejected: selection could not be bound.\n");
+            return;
+        }
+        deauth_detector_picker_close(ctx);
+        ctx->deauth_detector_selected_mode = true;
+        ctx->deauth_detector_pmkid_enabled = request->active;
+    } else {
+        deauth_detector_picker_close(ctx);
+        ctx->deauth_detector_selected_mode = false;
+        ctx->deauth_detector_pmkid_enabled = false;
+    }
+    deauth_detector_pmkid_close(ctx);
+    ctx->deauth_detector_defence_enabled = true;
+    deauth_detector_render_status(ctx);
+    deauth_detector_start_cb(NULL);
+    printf("\n[TAB5] Defense %s on %s: %s. Await JanOS ARMED.\n",
+           request->action == TAB5_DEFENSE_CLI_START_ALL ? "all-channel" :
+           request->active ? "selected active" : "selected passive",
+           tab_transport_name(current_tab),
+           ctx->deauth_detector_task_active ? "requested" : "rejected");
+}
+
+static void defense_cli_timer_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    tab5_defense_cli_request_t request;
+    if (defense_cli_queue && xQueueReceive(defense_cli_queue, &request, 0) == pdTRUE)
+        defense_cli_execute(&request);
+}
+
+static int defense_cli_command(int argc, char **argv)
+{
+    tab5_defense_cli_request_t request;
+    if (!tab5_defense_cli_parse(argc, argv, &request)) {
+        defense_cli_show_help();
+        return 1;
+    }
+    if (!defense_cli_queue || xQueueSend(defense_cli_queue, &request, 0) != pdTRUE) {
+        printf("[TAB5] Defense command queue busy; retry.\n");
+        return 1;
+    }
+    return 0;
+}
+
+static void defense_cli_start(void)
+{
+    defense_cli_queue = xQueueCreate(8, sizeof(tab5_defense_cli_request_t));
+    if (!defense_cli_queue) {
+        ESP_LOGE(TAG, "Could not allocate Defense CLI queue");
+        return;
+    }
+    bsp_display_lock(0);
+    lv_timer_t *timer = lv_timer_create(defense_cli_timer_cb, 30, NULL);
+    bsp_display_unlock();
+    if (!timer) {
+        ESP_LOGE(TAG, "Could not allocate Defense CLI UI timer");
+        return;
+    }
+    esp_console_repl_t *repl = NULL;
+    esp_console_repl_config_t repl_config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+    repl_config.prompt = "tab5> ";
+    repl_config.max_cmdline_length = 128;
+    repl_config.task_stack_size = 6144;
+    esp_console_dev_usb_serial_jtag_config_t dev_config =
+        ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+    esp_err_t err = esp_console_new_repl_usb_serial_jtag(
+        &dev_config, &repl_config, &repl);
+    if (err == ESP_OK) err = esp_console_register_help_command();
+    if (err == ESP_OK) {
+        const esp_console_cmd_t command = {
+            .command = "defense",
+            .help = "Control the Tab5 Defence GUI and bound JanOS session",
+            .hint = "help|use|open|scan|networks|status|start|stop",
+            .func = defense_cli_command,
+        };
+        err = esp_console_cmd_register(&command);
+    }
+    if (err == ESP_OK) err = esp_console_start_repl(repl);
+    if (err != ESP_OK) ESP_LOGE(TAG, "Defense USB CLI unavailable: %s", esp_err_to_name(err));
+    else ESP_LOGI(TAG, "Defense USB CLI ready: type 'defense help' on COM port");
 }
 
 static void deauth_detector_network_cb(lv_event_t *e)
@@ -53870,7 +54605,7 @@ static void show_deauth_detector_page(void)
 
     // Title
     lv_obj_t *title = lv_label_create(left_cont);
-    lv_label_set_text(title, "Deauth Detector");
+    lv_label_set_text(title, "Defence");
     lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(title, COLOR_MATERIAL_AMBER, 0);
 
@@ -53984,7 +54719,7 @@ static void show_deauth_detector_page(void)
 
     lv_obj_t *trace_checkbox = lv_checkbox_create(detector_modes);
     ctx->deauth_detector_trace_checkbox = trace_checkbox;
-    lv_checkbox_set_text(trace_checkbox, "Channel trace (passive)");
+    lv_checkbox_set_text(trace_checkbox, "Legacy trace (unavailable)");
     lv_obj_set_size(trace_checkbox, LV_SIZE_CONTENT, 30);
     lv_obj_set_style_text_color(trace_checkbox, lv_color_hex(0xE6E6E6), 0);
     lv_obj_add_event_cb(trace_checkbox, deauth_detector_trace_cb,
@@ -53992,7 +54727,7 @@ static void show_deauth_detector_page(void)
 
     lv_obj_t *defence_checkbox = lv_checkbox_create(detector_modes);
     ctx->deauth_detector_defence_checkbox = defence_checkbox;
-    lv_checkbox_set_text(defence_checkbox, "Defence");
+    lv_checkbox_set_text(defence_checkbox, "Defense (uncheck for legacy deauth)");
     lv_obj_set_size(defence_checkbox, LV_SIZE_CONTENT, 30);
     lv_obj_set_style_text_color(defence_checkbox, lv_color_hex(0xE6E6E6), 0);
     lv_obj_add_event_cb(defence_checkbox, deauth_detector_defence_cb,
@@ -54000,25 +54735,48 @@ static void show_deauth_detector_page(void)
 
     lv_obj_t *pmkid_checkbox = lv_checkbox_create(detector_modes);
     ctx->deauth_detector_pmkid_checkbox = pmkid_checkbox;
-    lv_checkbox_set_text(pmkid_checkbox, "PMKID Lab (advanced)");
+    lv_checkbox_set_text(pmkid_checkbox, "Active decoy (selected AP only)");
     lv_obj_set_size(pmkid_checkbox, LV_SIZE_CONTENT, 30);
     lv_obj_set_style_text_color(pmkid_checkbox, lv_color_hex(0xE6E6E6), 0);
     lv_obj_add_state(pmkid_checkbox, LV_STATE_DISABLED);
     lv_obj_add_event_cb(pmkid_checkbox, deauth_detector_pmkid_cb,
                         LV_EVENT_VALUE_CHANGED, ctx);
 
-    ctx->deauth_detector_status_label = lv_label_create(ctx->deauth_detector_page);
+    // Keep live telemetry above the legacy evidence/table area. A Defense
+    // session reports aggregated alerts, so the legacy DEAUTH table stays empty.
+    lv_obj_t *activity_card = lv_obj_create(ctx->deauth_detector_page);
+    lv_obj_set_width(activity_card, lv_pct(100));
+    lv_obj_set_height(activity_card, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(activity_card, ui_card_color(), 0);
+    lv_obj_set_style_border_color(activity_card, COLOR_MATERIAL_AMBER, 0);
+    lv_obj_set_style_border_width(activity_card, 1, 0);
+    lv_obj_set_style_radius(activity_card, 10, 0);
+    lv_obj_set_style_pad_all(activity_card, 12, 0);
+    lv_obj_set_flex_flow(activity_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(activity_card, 6, 0);
+    ctx->deauth_detector_status_label = lv_label_create(activity_card);
     lv_obj_set_width(ctx->deauth_detector_status_label, lv_pct(100));
     lv_label_set_long_mode(ctx->deauth_detector_status_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(ctx->deauth_detector_status_label, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(ctx->deauth_detector_status_label, lv_color_hex(0xFFFFFF), 0);
-    ctx->deauth_detector_watch_label = lv_label_create(ctx->deauth_detector_page);
+    ctx->deauth_detector_count_label = lv_label_create(activity_card);
+    lv_obj_set_width(ctx->deauth_detector_count_label, lv_pct(100));
+    lv_label_set_long_mode(ctx->deauth_detector_count_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(ctx->deauth_detector_count_label, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(ctx->deauth_detector_count_label, COLOR_MATERIAL_AMBER, 0);
+    ctx->deauth_detector_watch_label = lv_label_create(activity_card);
     lv_obj_set_width(ctx->deauth_detector_watch_label, lv_pct(100));
     lv_label_set_long_mode(ctx->deauth_detector_watch_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(ctx->deauth_detector_watch_label, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(ctx->deauth_detector_watch_label, lv_color_hex(0xCCCCCC), 0);
+    ctx->deauth_detector_activity_label = lv_label_create(activity_card);
+    lv_obj_set_width(ctx->deauth_detector_activity_label, lv_pct(100));
+    lv_label_set_long_mode(ctx->deauth_detector_activity_label, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(ctx->deauth_detector_activity_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(ctx->deauth_detector_activity_label, COLOR_MATERIAL_CYAN, 0);
 
     lv_obj_t *forensic_card = lv_obj_create(ctx->deauth_detector_page);
+    ctx->deauth_forensic_card = forensic_card;
     lv_obj_set_width(forensic_card, lv_pct(100));
     lv_obj_set_height(forensic_card, LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(forensic_card, ui_card_color(), 0);
@@ -54057,12 +54815,6 @@ static void show_deauth_detector_page(void)
     lv_label_set_long_mode(ctx->deauth_forensic_summary_label, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_color(ctx->deauth_forensic_summary_label, ui_text_color(), 0);
 
-    // Status/count label
-    lv_obj_t *count_label = lv_label_create(ctx->deauth_detector_page);
-    ctx->deauth_detector_count_label = count_label;
-    lv_obj_set_style_text_font(count_label, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(count_label, lv_color_hex(0x888888), 0);
-
     ctx->deauth_detector_storage_label = lv_label_create(ctx->deauth_detector_page);
     lv_obj_set_width(ctx->deauth_detector_storage_label, lv_pct(100));
     lv_label_set_long_mode(ctx->deauth_detector_storage_label, LV_LABEL_LONG_WRAP);
@@ -54080,6 +54832,7 @@ static void show_deauth_detector_page(void)
 
     // Fixed column key stays visible while the observations below scroll.
     lv_obj_t *table_header = lv_obj_create(ctx->deauth_detector_page);
+    ctx->deauth_detector_table_header = table_header;
     lv_obj_set_size(table_header, lv_pct(100), LV_SIZE_CONTENT);
     lv_obj_set_style_bg_color(table_header, lv_color_hex(0x343B43), 0);
     lv_obj_set_style_border_width(table_header, 0, 0);
@@ -63772,7 +64525,7 @@ static void show_tool_order_page(void)
         {TO_WIFI_SCAN, LV_SYMBOL_WIFI, enable_red_team ? "WiFi Scan & Attack" : "WiFi Scan & Test", COLOR_MATERIAL_BLUE},
         {TO_GLOBAL_WIFI, LV_SYMBOL_WARNING, enable_red_team ? "Global WiFi Attacks" : "Global WiFi Tests", COLOR_MATERIAL_RED},
         {TO_COMPROMISED, LV_SYMBOL_SAVE, "Compromised Data", COLOR_MATERIAL_GREEN},
-        {TO_DEAUTH, LV_SYMBOL_EYE_OPEN, "Deauth Detector", COLOR_MATERIAL_AMBER},
+        {TO_DEAUTH, LV_SYMBOL_EYE_OPEN, "Defence", COLOR_MATERIAL_AMBER},
         {TO_BLUETOOTH, LV_SYMBOL_BLUETOOTH, "Bluetooth", COLOR_MATERIAL_CYAN},
         {TO_OBSERVER, LV_SYMBOL_LOOP, "Network Observer", COLOR_MATERIAL_TEAL},
         {TO_KARMA, LV_SYMBOL_WIFI, "Karma", COLOR_MATERIAL_ORANGE},
@@ -77951,4 +78704,5 @@ void app_main(void)
     bsp_display_unlock();
 
     ESP_LOGI(TAG, "Application started. Ready to scan.");
+    defense_cli_start();
 }
