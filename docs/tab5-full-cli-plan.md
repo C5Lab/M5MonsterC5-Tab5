@@ -1,9 +1,12 @@
 # Full Tab5 CLI coverage plan
 
-Status: first GUI control implementation is present on branch `defence`, 22
-December 2026. The semantic command contract and per-feature verification
-below remain open. See [tab5-cli.md](tab5-cli.md) for implemented syntax,
-implementation notes, tests, and current limitations.
+Status: historical draft from 22 December 2026. The source-backed ECC
+Blueprint and live coverage ledger are now in
+[plans/tab5-cli-tile-coverage.md](../plans/tab5-cli-tile-coverage.md) and
+[cli-coverage.json](ui-emulator/cli-coverage.json). See
+[tab5-cli.md](tab5-cli.md) for implemented syntax and 23 December build,
+device and emulator results. The older counts and single-command description
+below describe the baseline only.
 
 ## Goal and scope
 

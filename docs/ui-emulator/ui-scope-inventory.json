@@ -1,6 +1,9 @@
 {
   "source_hashes_verified": {
-    "main/main.c": "b8e9035a8a43674af33f390753ea336b1120f44da44829dc41a5a784153d420a",
+    "main/main.c": "9cdc9c3878191c008764200d1409642833459fa0ec93f3b6fe0d7e9f6806fe0f",
+    "main/app_keyboard.c": "d7daa6a4b660393d0703298fe0f7f5cc58050e13dd1fb950266c7093f9aef2d6",
+    "main/app_keyboard_navigation.c": "715faec621acd4bb36eb81a68107c1a2ace864d4f26b56df0fbd16f579f8bc92",
+    "main/app_keyboard_rotation.c": "d5f94b6aa2fcb899ea57b9a9f67239ced63b7b5eca3389ab300216f525dd5c61",
     "main/observer_view.inc": "a9cfc99c228f9bd033e218f07829214806a6fdd95cebdd24953031a9321fae46",
     "main/observer_details.inc": "525ce30632c279983e65460c6ab91ce412870c37af3ea92ece8dbcbaeb679ef5",
     "main/screens/cgw_parser.c": "fb14c2c40a5129332c620adab9ab5f477beb8833950130a18a172b70980803a0",
@@ -32,13 +35,13 @@
     "main/screens/wifi_analyzer_screen.c": "55beedc43ffc40cad71bfa0e08661c6137566b9aa6cf94d309d77bb0d8e5cf42"
   },
   "audit_summary": {
-    "retained": 394,
+    "retained": 405,
     "adapter": 98,
     "replaced": 33,
     "unsupported": 0,
     "not-wired": 16,
-    "total": 541,
-    "covered": 492,
+    "total": 552,
+    "covered": 503,
     "open": 0,
     "deferred": 16,
     "uncategorized": 0,
@@ -48,9 +51,9 @@
   },
   "counts": {
     "tile_definitions": 67,
-    "show_functions": 122,
+    "show_functions": 123,
     "other_constructor_functions": 16,
-    "firmware_control_registrations": 541,
+    "firmware_control_registrations": 552,
     "reviewed_navigation_edges": 110,
     "emulator_adapter_registrations": 62,
     "shell_controls": 25
@@ -344,7 +347,7 @@
       "action": "\"AirTag Scan\"",
       "callback": "bt_menu_tile_event_cb",
       "file": "main/main.c",
-      "line": 55236,
+      "line": 55578,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -357,7 +360,7 @@
       "action": "\"BT Scan & Locate\"",
       "callback": "bt_menu_tile_event_cb",
       "file": "main/main.c",
-      "line": 55239,
+      "line": 55581,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -370,7 +373,7 @@
       "action": "\"Jammer\"",
       "callback": "bt_menu_tile_event_cb",
       "file": "main/main.c",
-      "line": 55245,
+      "line": 55587,
       "kind": "firmware-tile",
       "guards": [
         "(ctx && ctx->has_subghz)"
@@ -385,7 +388,7 @@
       "action": "\"List SSIDs\"",
       "callback": "beacon_spam_tile_event_cb",
       "file": "main/main.c",
-      "line": 57826,
+      "line": 58168,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -398,7 +401,7 @@
       "action": "\"Start Spam\"",
       "callback": "beacon_spam_tile_event_cb",
       "file": "main/main.c",
-      "line": 57827,
+      "line": 58169,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -411,7 +414,7 @@
       "action": "\"Blackout\"",
       "callback": "global_attack_tile_event_cb",
       "file": "main/main.c",
-      "line": 57973,
+      "line": 58315,
       "kind": "firmware-tile",
       "guards": [
         "(enable_red_team)"
@@ -426,7 +429,7 @@
       "action": "\"Handshakes\"",
       "callback": "global_attack_tile_event_cb",
       "file": "main/main.c",
-      "line": 57978,
+      "line": 58320,
       "kind": "firmware-tile",
       "guards": [
         "(enable_red_team)"
@@ -441,7 +444,7 @@
       "action": "\"Portal\"",
       "callback": "global_attack_tile_event_cb",
       "file": "main/main.c",
-      "line": 57982,
+      "line": 58324,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -454,7 +457,7 @@
       "action": "\"Snifferdog\"",
       "callback": "global_attack_tile_event_cb",
       "file": "main/main.c",
-      "line": 57986,
+      "line": 58328,
       "kind": "firmware-tile",
       "guards": [
         "(enable_red_team)"
@@ -469,7 +472,7 @@
       "action": "\"Beacon Spam\"",
       "callback": "global_attack_tile_event_cb",
       "file": "main/main.c",
-      "line": 57991,
+      "line": 58333,
       "kind": "firmware-tile",
       "guards": [
         "(enable_red_team)"
@@ -484,7 +487,7 @@
       "action": "\"Capture GW\"",
       "callback": "global_attack_tile_event_cb",
       "file": "main/main.c",
-      "line": 57996,
+      "line": 58338,
       "kind": "firmware-tile",
       "guards": [
         "(enable_red_team)"
@@ -499,7 +502,7 @@
       "action": "\"Tool Order\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64907,
+      "line": 65249,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -512,7 +515,7 @@
       "action": "\"Scan Setup\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64910,
+      "line": 65252,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -525,7 +528,7 @@
       "action": "\"Wi-Fi MAC\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64913,
+      "line": 65255,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -538,7 +541,7 @@
       "action": "\"Red Team\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64917,
+      "line": 65259,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -551,7 +554,7 @@
       "action": "\"Screen Timeout\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64920,
+      "line": 65262,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -564,7 +567,7 @@
       "action": "\"Screen Brightness\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64923,
+      "line": 65265,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -577,7 +580,7 @@
       "action": "\"Screen Rotation\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64926,
+      "line": 65268,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -590,7 +593,7 @@
       "action": "\"Theme\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64929,
+      "line": 65271,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -603,7 +606,7 @@
       "action": "\"Time\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64932,
+      "line": 65274,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -616,7 +619,7 @@
       "action": "\"Screen Lock\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64935,
+      "line": 65277,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -629,7 +632,7 @@
       "action": "\"Monster OTA\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64938,
+      "line": 65280,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -642,7 +645,7 @@
       "action": "\"Monster SD Admin\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64941,
+      "line": 65283,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -655,7 +658,7 @@
       "action": "\"Transfer Speed\"",
       "callback": "settings_tile_event_cb",
       "file": "main/main.c",
-      "line": 64944,
+      "line": 65286,
       "kind": "firmware-tile",
       "guards": []
     },
@@ -1744,7 +1747,7 @@
       "id": "main/main.c::show_deauth_detector_page",
       "name": "show_deauth_detector_page",
       "file": "main/main.c",
-      "line": 54776,
+      "line": 55118,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_deauth_detector_page::event-0",
@@ -1765,7 +1768,7 @@
       "id": "main/main.c::show_bluetooth_menu_page",
       "name": "show_bluetooth_menu_page",
       "file": "main/main.c",
-      "line": 55163,
+      "line": 55505,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_bluetooth_menu_page::event-0"
@@ -1775,7 +1778,7 @@
       "id": "main/main.c::show_airtag_scan_page",
       "name": "show_airtag_scan_page",
       "file": "main/main.c",
-      "line": 55382,
+      "line": 55724,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_airtag_scan_page::event-0"
@@ -1785,7 +1788,7 @@
       "id": "main/main.c::show_jammer_page",
       "name": "show_jammer_page",
       "file": "main/main.c",
-      "line": 55808,
+      "line": 56150,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_jammer_page::event-0",
@@ -1797,7 +1800,7 @@
       "id": "main/main.c::show_bt_scan_page",
       "name": "show_bt_scan_page",
       "file": "main/main.c",
-      "line": 56041,
+      "line": 56383,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_bt_scan_page::event-0",
@@ -1809,7 +1812,7 @@
       "id": "main/main.c::show_ap_radar_page",
       "name": "show_ap_radar_page",
       "file": "main/main.c",
-      "line": 56522,
+      "line": 56864,
       "disposition": "adapter",
       "controls": [
         "main/main.c::show_ap_radar_page::event-0",
@@ -1821,7 +1824,7 @@
       "id": "main/main.c::show_bt_locator_page",
       "name": "show_bt_locator_page",
       "file": "main/main.c",
-      "line": 56790,
+      "line": 57132,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_bt_locator_page::event-0"
@@ -1831,7 +1834,7 @@
       "id": "main/main.c::show_beacon_ssids_page",
       "name": "show_beacon_ssids_page",
       "file": "main/main.c",
-      "line": 57632,
+      "line": 57974,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_beacon_ssids_page::event-0",
@@ -1842,7 +1845,7 @@
       "id": "main/main.c::show_beacon_spam_page",
       "name": "show_beacon_spam_page",
       "file": "main/main.c",
-      "line": 57767,
+      "line": 58109,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_beacon_spam_page::event-0"
@@ -1852,7 +1855,7 @@
       "id": "main/main.c::show_global_attacks_page",
       "name": "show_global_attacks_page",
       "file": "main/main.c",
-      "line": 57892,
+      "line": 58234,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_global_attacks_page::event-0"
@@ -1862,7 +1865,7 @@
       "id": "main/main.c::show_version_mismatch_popup",
       "name": "show_version_mismatch_popup",
       "file": "main/main.c",
-      "line": 59601,
+      "line": 59943,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_version_mismatch_popup::event-0",
@@ -1873,7 +1876,7 @@
       "id": "main/main.c::show_wps_active_popup",
       "name": "show_wps_active_popup",
       "file": "main/main.c",
-      "line": 59696,
+      "line": 60038,
       "disposition": "not-wired",
       "controls": [
         "main/main.c::show_wps_active_popup::event-0"
@@ -1883,7 +1886,7 @@
       "id": "main/main.c::show_no_board_popup",
       "name": "show_no_board_popup",
       "file": "main/main.c",
-      "line": 59851,
+      "line": 60193,
       "disposition": "adapter",
       "controls": [
         "main/main.c::show_no_board_popup::event-0"
@@ -1893,7 +1896,7 @@
       "id": "main/main.c::show_scan_time_popup",
       "name": "show_scan_time_popup",
       "file": "main/main.c",
-      "line": 60277,
+      "line": 60619,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_scan_time_popup::event-0",
@@ -1906,7 +1909,7 @@
       "id": "main/main.c::show_red_team_disclaimer_popup",
       "name": "show_red_team_disclaimer_popup",
       "file": "main/main.c",
-      "line": 60575,
+      "line": 60917,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_red_team_disclaimer_popup::event-0",
@@ -1917,7 +1920,7 @@
       "id": "main/main.c::show_red_team_settings_page",
       "name": "show_red_team_settings_page",
       "file": "main/main.c",
-      "line": 60713,
+      "line": 61055,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_red_team_settings_page::event-0",
@@ -1928,7 +1931,7 @@
       "id": "main/main.c::show_screen_timeout_popup",
       "name": "show_screen_timeout_popup",
       "file": "main/main.c",
-      "line": 60895,
+      "line": 61237,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_screen_timeout_popup::event-0",
@@ -1939,7 +1942,7 @@
       "id": "main/main.c::show_screen_rotation_popup",
       "name": "show_screen_rotation_popup",
       "file": "main/main.c",
-      "line": 61065,
+      "line": 61407,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_screen_rotation_popup::event-0",
@@ -1951,7 +1954,7 @@
       "id": "main/main.c::show_screen_brightness_popup",
       "name": "show_screen_brightness_popup",
       "file": "main/main.c",
-      "line": 61208,
+      "line": 61550,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_screen_brightness_popup::event-0",
@@ -1963,7 +1966,7 @@
       "id": "main/main.c::show_time_popup",
       "name": "show_time_popup",
       "file": "main/main.c",
-      "line": 61550,
+      "line": 61892,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_time_popup::event-0",
@@ -1974,7 +1977,7 @@
       "id": "main/main.c::show_theme_popup",
       "name": "show_theme_popup",
       "file": "main/main.c",
-      "line": 61675,
+      "line": 62017,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_theme_popup::event-0",
@@ -1988,7 +1991,7 @@
       "id": "main/main.c::show_screen_lock_popup",
       "name": "show_screen_lock_popup",
       "file": "main/main.c",
-      "line": 61870,
+      "line": 62212,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_screen_lock_popup::event-0",
@@ -2001,7 +2004,7 @@
       "id": "main/main.c::show_ft_baud_popup",
       "name": "show_ft_baud_popup",
       "file": "main/main.c",
-      "line": 62067,
+      "line": 62409,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_ft_baud_popup::event-0"
@@ -2011,7 +2014,7 @@
       "id": "main/main.c::show_ota_page",
       "name": "show_ota_page",
       "file": "main/main.c",
-      "line": 64481,
+      "line": 64823,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_ota_page::event-0",
@@ -2032,7 +2035,7 @@
       "id": "main/main.c::show_tool_order_page",
       "name": "show_tool_order_page",
       "file": "main/main.c",
-      "line": 64765,
+      "line": 65107,
       "disposition": "retained",
       "controls": []
     },
@@ -2040,7 +2043,7 @@
       "id": "main/main.c::show_settings_page",
       "name": "show_settings_page",
       "file": "main/main.c",
-      "line": 64831,
+      "line": 65173,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_settings_page::event-0"
@@ -2050,7 +2053,7 @@
       "id": "main/main.c::show_sd_admin_page",
       "name": "show_sd_admin_page",
       "file": "main/main.c",
-      "line": 65348,
+      "line": 65690,
       "disposition": "adapter",
       "controls": [
         "main/main.c::show_sd_admin_page::event-0",
@@ -2068,7 +2071,7 @@
       "id": "main/main.c::show_wpa_psk_auditor_page",
       "name": "show_wpa_psk_auditor_page",
       "file": "main/main.c",
-      "line": 77598,
+      "line": 77940,
       "disposition": "replaced",
       "controls": [
         "main/main.c::show_wpa_psk_auditor_page::event-0",
@@ -2080,7 +2083,7 @@
       "id": "main/main.c::show_sta_mac_settings_page",
       "name": "show_sta_mac_settings_page",
       "file": "main/main.c",
-      "line": 78584,
+      "line": 78926,
       "disposition": "retained",
       "controls": [
         "main/main.c::show_sta_mac_settings_page::event-0",
@@ -2092,6 +2095,16 @@
         "main/main.c::show_sta_mac_settings_page::event-6",
         "main/main.c::show_sta_mac_settings_page::event-7",
         "main/main.c::show_sta_mac_settings_page::event-8"
+      ]
+    },
+    {
+      "id": "main/app_keyboard_rotation.c::show_prompt",
+      "name": "show_prompt",
+      "file": "main/app_keyboard_rotation.c",
+      "line": 52,
+      "disposition": "retained",
+      "controls": [
+        "main/app_keyboard_rotation.c::show_prompt::event-0"
       ]
     },
     {
@@ -2464,7 +2477,7 @@
       "id": "main/main.c::create_scan_time_spinbox_row",
       "name": "create_scan_time_spinbox_row",
       "file": "main/main.c",
-      "line": 60214,
+      "line": 60556,
       "disposition": "retained"
     },
     {
@@ -8441,7 +8454,7 @@
       "callback": "deauth_detector_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54842,
+      "line": 55184,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_back_btn_event_cb"
@@ -8456,7 +8469,7 @@
       "callback": "deauth_detector_start_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54873,
+      "line": 55215,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_start_cb"
@@ -8471,7 +8484,7 @@
       "callback": "deauth_detector_stop_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54887,
+      "line": 55229,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_stop_cb"
@@ -8486,7 +8499,7 @@
       "callback": "deauth_detector_save_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54901,
+      "line": 55243,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_save_cb"
@@ -8501,7 +8514,7 @@
       "callback": "deauth_detector_clear_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54913,
+      "line": 55255,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_clear_cb"
@@ -8516,7 +8529,7 @@
       "callback": "deauth_detector_all_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54932,
+      "line": 55274,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_all_cb"
@@ -8531,7 +8544,7 @@
       "callback": "deauth_detector_selected_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54939,
+      "line": 55281,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_selected_cb"
@@ -8546,7 +8559,7 @@
       "callback": "deauth_detector_scan_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 54947,
+      "line": 55289,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_scan_cb"
@@ -8561,7 +8574,7 @@
       "callback": "deauth_detector_trace_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "ctx",
-      "line": 54969,
+      "line": 55311,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_trace_cb"
@@ -8576,7 +8589,7 @@
       "callback": "deauth_detector_defence_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "ctx",
-      "line": 54977,
+      "line": 55319,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_defence_cb"
@@ -8591,7 +8604,7 @@
       "callback": "deauth_detector_pmkid_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "ctx",
-      "line": 54986,
+      "line": 55328,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_detector_pmkid_cb"
@@ -8606,7 +8619,7 @@
       "callback": "deauth_forensic_open_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 55048,
+      "line": 55390,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::deauth_forensic_open_cb"
@@ -8621,7 +8634,7 @@
       "callback": "bt_menu_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 55211,
+      "line": 55553,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::bt_menu_back_btn_event_cb"
@@ -8636,7 +8649,7 @@
       "callback": "airtag_scan_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 55431,
+      "line": 55773,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::airtag_scan_back_btn_event_cb"
@@ -8651,7 +8664,7 @@
       "callback": "jammer_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 55859,
+      "line": 56201,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::jammer_back_btn_event_cb"
@@ -8666,7 +8679,7 @@
       "callback": "jammer_band_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "(void*)(intptr_t)i",
-      "line": 55900,
+      "line": 56242,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::jammer_band_event_cb"
@@ -8681,7 +8694,7 @@
       "callback": "jammer_big_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 55916,
+      "line": 56258,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::jammer_big_btn_event_cb"
@@ -8696,7 +8709,7 @@
       "callback": "bt_scan_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 56100,
+      "line": 56442,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::bt_scan_back_btn_event_cb"
@@ -8711,7 +8724,7 @@
       "callback": "bt_scan_rescan_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 56117,
+      "line": 56459,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::bt_scan_rescan_cb"
@@ -8728,7 +8741,7 @@
       "callback": "bt_scan_device_click_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "(void*)(intptr_t)i",
-      "line": 56233,
+      "line": 56575,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::bt_scan_device_click_cb"
@@ -8745,7 +8758,7 @@
       "callback": "ap_radar_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 56589,
+      "line": 56931,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ap_radar_back_btn_event_cb"
@@ -8760,7 +8773,7 @@
       "callback": "ap_radar_panel_draw_cb",
       "event": "LV_EVENT_DRAW_MAIN",
       "user_data": "NULL",
-      "line": 56628,
+      "line": 56970,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ap_radar_panel_draw_cb"
@@ -8775,7 +8788,7 @@
       "callback": "ap_radar_stop_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 56642,
+      "line": 56984,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ap_radar_stop_btn_event_cb"
@@ -8790,7 +8803,7 @@
       "callback": "bt_locator_tracking_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 56844,
+      "line": 57186,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::bt_locator_tracking_back_btn_event_cb"
@@ -8805,7 +8818,7 @@
       "callback": "beacon_ssids_delete_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "(void*)(intptr_t)entry->index",
-      "line": 57105,
+      "line": 57447,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_delete_cb"
@@ -8820,7 +8833,7 @@
       "callback": "beacon_ssids_textarea_focus_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57484,
+      "line": 57826,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_textarea_focus_cb"
@@ -8835,7 +8848,7 @@
       "callback": "beacon_ssids_textarea_focus_cb",
       "event": "LV_EVENT_FOCUSED",
       "user_data": "NULL",
-      "line": 57485,
+      "line": 57827,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_textarea_focus_cb"
@@ -8850,7 +8863,7 @@
       "callback": "beacon_ssids_add_popup_cancel_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57500,
+      "line": 57842,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_add_popup_cancel_cb"
@@ -8865,7 +8878,7 @@
       "callback": "beacon_ssids_add_popup_save_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57513,
+      "line": 57855,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_add_popup_save_cb"
@@ -8880,7 +8893,7 @@
       "callback": "beacon_ssids_keyboard_cb",
       "event": "LV_EVENT_READY",
       "user_data": "NULL",
-      "line": 57527,
+      "line": 57869,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_keyboard_cb"
@@ -8895,7 +8908,7 @@
       "callback": "beacon_ssids_keyboard_cb",
       "event": "LV_EVENT_CANCEL",
       "user_data": "NULL",
-      "line": 57528,
+      "line": 57870,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_keyboard_cb"
@@ -8910,7 +8923,7 @@
       "callback": "beacon_spam_active_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57615,
+      "line": 57957,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_spam_active_close_cb"
@@ -8925,7 +8938,7 @@
       "callback": "beacon_ssids_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57669,
+      "line": 58011,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_back_btn_event_cb"
@@ -8942,7 +8955,7 @@
       "callback": "beacon_ssids_add_new_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57692,
+      "line": 58034,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_ssids_add_new_cb"
@@ -8957,7 +8970,7 @@
       "callback": "beacon_spam_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57802,
+      "line": 58144,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::beacon_spam_back_btn_event_cb"
@@ -8974,7 +8987,7 @@
       "callback": "back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 57943,
+      "line": 58285,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::back_btn_event_cb"
@@ -8989,7 +9002,7 @@
       "callback": "version_popup_ota_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "overlay",
-      "line": 59676,
+      "line": 60018,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::version_popup_ota_cb"
@@ -9006,7 +9019,7 @@
       "callback": "version_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "overlay",
-      "line": 59687,
+      "line": 60029,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::version_popup_close_cb"
@@ -9021,7 +9034,7 @@
       "callback": "version_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "overlay",
-      "line": 59749,
+      "line": 60091,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::version_popup_close_cb"
@@ -9036,7 +9049,7 @@
       "callback": "board_detect_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 59911,
+      "line": 60253,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::board_detect_popup_close_cb"
@@ -9056,7 +9069,7 @@
       "callback": "spinbox_decrement_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "spinbox",
-      "line": 60270,
+      "line": 60612,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::spinbox_decrement_event_cb"
@@ -9071,7 +9084,7 @@
       "callback": "spinbox_increment_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "spinbox",
-      "line": 60271,
+      "line": 60613,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::spinbox_increment_event_cb"
@@ -9086,7 +9099,7 @@
       "callback": "scan_setup_vendor_switch_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 60361,
+      "line": 60703,
       "construction_path": [
         {
           "condition": "(!scan_setup_vendor_target_valid)",
@@ -9106,7 +9119,7 @@
       "callback": "scan_setup_vendor_log_switch_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 60378,
+      "line": 60720,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::scan_setup_vendor_log_switch_cb"
@@ -9121,7 +9134,7 @@
       "callback": "scan_time_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 60452,
+      "line": 60794,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::scan_time_popup_close_cb"
@@ -9136,7 +9149,7 @@
       "callback": "scan_time_save_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 60463,
+      "line": 60805,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::scan_time_save_cb"
@@ -9151,7 +9164,7 @@
       "callback": "red_team_disclaimer_cancel_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 60650,
+      "line": 60992,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::red_team_disclaimer_cancel_cb"
@@ -9166,7 +9179,7 @@
       "callback": "red_team_disclaimer_confirm_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 60663,
+      "line": 61005,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::red_team_disclaimer_confirm_cb"
@@ -9181,7 +9194,7 @@
       "callback": "red_team_back_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 60763,
+      "line": 61105,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::red_team_back_cb"
@@ -9196,7 +9209,7 @@
       "callback": "red_team_switch_event_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 60811,
+      "line": 61153,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::red_team_switch_event_cb"
@@ -9213,7 +9226,7 @@
       "callback": "screen_timeout_dropdown_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 60936,
+      "line": 61278,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_timeout_dropdown_cb"
@@ -9228,7 +9241,7 @@
       "callback": "screen_timeout_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 60942,
+      "line": 61284,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_timeout_close_cb"
@@ -9243,7 +9256,7 @@
       "callback": "screen_rotation_dropdown_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61113,
+      "line": 61455,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_rotation_dropdown_cb"
@@ -9258,7 +9271,7 @@
       "callback": "screen_rotation_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61135,
+      "line": 61477,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_rotation_close_cb"
@@ -9273,7 +9286,7 @@
       "callback": "screen_rotation_restart_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61148,
+      "line": 61490,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_rotation_restart_cb"
@@ -9288,7 +9301,7 @@
       "callback": "screen_brightness_slider_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61260,
+      "line": 61602,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_brightness_slider_cb"
@@ -9303,7 +9316,7 @@
       "callback": "screen_brightness_slider_release_cb",
       "event": "LV_EVENT_RELEASED",
       "user_data": "NULL",
-      "line": 61261,
+      "line": 61603,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_brightness_slider_release_cb"
@@ -9318,7 +9331,7 @@
       "callback": "screen_brightness_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61267,
+      "line": 61609,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_brightness_close_cb"
@@ -9333,7 +9346,7 @@
       "callback": "cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61547,
+      "line": 61889,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::time_24h_switch_cb",
@@ -9350,7 +9363,7 @@
       "callback": "time_popup_set_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61655,
+      "line": 61997,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::time_popup_set_cb"
@@ -9365,7 +9378,7 @@
       "callback": "time_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61666,
+      "line": 62008,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::time_popup_close_cb"
@@ -9380,7 +9393,7 @@
       "callback": "theme_dark_mode_switch_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61717,
+      "line": 62059,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::theme_dark_mode_switch_cb"
@@ -9400,7 +9413,7 @@
       "callback": "theme_dashboard_switch_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61738,
+      "line": 62080,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::theme_dashboard_switch_cb"
@@ -9418,7 +9431,7 @@
       "callback": "theme_boot_sound_dropdown_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61768,
+      "line": 62110,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::theme_boot_sound_dropdown_cb"
@@ -9433,7 +9446,7 @@
       "callback": "theme_alert_sound_switch_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61789,
+      "line": 62131,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::theme_alert_sound_switch_cb"
@@ -9448,7 +9461,7 @@
       "callback": "theme_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61805,
+      "line": 62147,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::theme_popup_close_cb"
@@ -9463,7 +9476,7 @@
       "callback": "screen_lock_switch_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61910,
+      "line": 62252,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_lock_switch_cb"
@@ -9478,7 +9491,7 @@
       "callback": "auto_lock_switch_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 61929,
+      "line": 62271,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::auto_lock_switch_cb"
@@ -9493,7 +9506,7 @@
       "callback": "screen_lock_now_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61954,
+      "line": 62296,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_lock_now_cb"
@@ -9508,7 +9521,7 @@
       "callback": "screen_lock_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 61964,
+      "line": 62306,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::screen_lock_popup_close_cb"
@@ -9523,7 +9536,7 @@
       "callback": "callback",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 62063,
+      "line": 62405,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ft_baud_hardware_dropdown_cb",
@@ -9539,7 +9552,7 @@
       "callback": "ft_baud_popup_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 62110,
+      "line": 62452,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ft_baud_popup_close_cb"
@@ -9554,7 +9567,7 @@
       "callback": "ota_rf_release_row_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "(void *)(intptr_t)row_slot",
-      "line": 62558,
+      "line": 62900,
       "construction_path": [
         {
           "condition": "(valid_release && row_slot >= 0 &&\n        row_slot < (int)(sizeof(g_ota.rel_tags) / sizeof(g_ota.rel_tags[0])))",
@@ -9574,7 +9587,7 @@
       "callback": "ota_slot_activate_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "(void *)(idx == 0 ? \"ota_0\" : \"ota_1\")",
-      "line": 63506,
+      "line": 63848,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_slot_activate_cb"
@@ -9589,7 +9602,7 @@
       "callback": "ota_monitor_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 63693,
+      "line": 64035,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_monitor_close_cb"
@@ -9604,7 +9617,7 @@
       "callback": "ota_rf_confirm_go_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64020,
+      "line": 64362,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_rf_confirm_go_cb"
@@ -9619,7 +9632,7 @@
       "callback": "ota_rf_confirm_cancel_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64031,
+      "line": 64373,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_rf_confirm_cancel_cb"
@@ -9634,7 +9647,7 @@
       "callback": "ota_ta_focus_cb",
       "event": "LV_EVENT_FOCUSED",
       "user_data": "NULL",
-      "line": 64157,
+      "line": 64499,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_ta_focus_cb"
@@ -9649,7 +9662,7 @@
       "callback": "ota_ta_focus_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64158,
+      "line": 64500,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_ta_focus_cb"
@@ -9664,7 +9677,7 @@
       "callback": "ota_scan_row_click_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "(void *)nets[i].ssid",
-      "line": 64338,
+      "line": 64680,
       "construction_path": [
         {
           "condition": "(bsp_display_lock(50))",
@@ -9688,7 +9701,7 @@
       "callback": "ota_scan_close_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64444,
+      "line": 64786,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_scan_close_cb"
@@ -9703,7 +9716,7 @@
       "callback": "ota_back_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64521,
+      "line": 64863,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_back_cb"
@@ -9720,7 +9733,7 @@
       "callback": "ota_credentials_changed_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 64587,
+      "line": 64929,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_credentials_changed_cb"
@@ -9735,7 +9748,7 @@
       "callback": "ota_scan_btn_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64593,
+      "line": 64935,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_scan_btn_cb"
@@ -9750,7 +9763,7 @@
       "callback": "ota_credentials_changed_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 64614,
+      "line": 64956,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_credentials_changed_cb"
@@ -9765,7 +9778,7 @@
       "callback": "ota_pass_toggle_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64620,
+      "line": 64962,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_pass_toggle_cb"
@@ -9780,7 +9793,7 @@
       "callback": "ota_mode_changed_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 64631,
+      "line": 64973,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_mode_changed_cb"
@@ -9795,7 +9808,7 @@
       "callback": "ota_channel_changed_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 64660,
+      "line": 65002,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_channel_changed_cb"
@@ -9810,7 +9823,7 @@
       "callback": "ota_check_btn_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64709,
+      "line": 65051,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_check_btn_cb"
@@ -9825,7 +9838,7 @@
       "callback": "ota_list_btn_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64719,
+      "line": 65061,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_list_btn_cb"
@@ -9840,7 +9853,7 @@
       "callback": "ota_info_btn_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64729,
+      "line": 65071,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_info_btn_cb"
@@ -9855,7 +9868,7 @@
       "callback": "ota_kb_ready_cb",
       "event": "LV_EVENT_READY",
       "user_data": "NULL",
-      "line": 64750,
+      "line": 65092,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_kb_ready_cb"
@@ -9870,7 +9883,7 @@
       "callback": "ota_kb_ready_cb",
       "event": "LV_EVENT_CANCEL",
       "user_data": "NULL",
-      "line": 64751,
+      "line": 65093,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::ota_kb_ready_cb"
@@ -9885,7 +9898,7 @@
       "callback": "settings_back_btn_event_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 64881,
+      "line": 65223,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::settings_back_btn_event_cb"
@@ -9902,7 +9915,7 @@
       "callback": "sd_admin_leave_keep_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 65335,
+      "line": 65677,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_leave_keep_cb"
@@ -9917,7 +9930,7 @@
       "callback": "sd_admin_leave_stop_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "ctx",
-      "line": 65342,
+      "line": 65684,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_leave_stop_cb"
@@ -9932,7 +9945,7 @@
       "callback": "sd_admin_back_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 65381,
+      "line": 65723,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_back_cb"
@@ -9947,7 +9960,7 @@
       "callback": "sd_admin_password_focus_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 65421,
+      "line": 65763,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_password_focus_cb"
@@ -9962,7 +9975,7 @@
       "callback": "sd_admin_password_focus_cb",
       "event": "LV_EVENT_FOCUSED",
       "user_data": "NULL",
-      "line": 65422,
+      "line": 65764,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_password_focus_cb"
@@ -9977,7 +9990,7 @@
       "callback": "sd_admin_password_insert_cb",
       "event": "LV_EVENT_INSERT",
       "user_data": "NULL",
-      "line": 65423,
+      "line": 65765,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_password_insert_cb"
@@ -9992,7 +10005,7 @@
       "callback": "sd_admin_show_password_toggle_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "ctx->sd_admin_password_input",
-      "line": 65433,
+      "line": 65775,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_show_password_toggle_cb"
@@ -10007,7 +10020,7 @@
       "callback": "sd_admin_start_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 65447,
+      "line": 65789,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_start_cb"
@@ -10022,7 +10035,7 @@
       "callback": "sd_admin_quick_start_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 65455,
+      "line": 65797,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_quick_start_cb"
@@ -10037,7 +10050,7 @@
       "callback": "sd_admin_stop_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 65462,
+      "line": 65804,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_stop_cb"
@@ -10052,7 +10065,7 @@
       "callback": "sd_admin_keyboard_cb",
       "event": "LV_EVENT_ALL",
       "user_data": "NULL",
-      "line": 65521,
+      "line": 65863,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sd_admin_keyboard_cb"
@@ -10067,7 +10080,7 @@
       "callback": "compromised_transfer_close_or_cancel_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 65820,
+      "line": 66162,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::compromised_transfer_close_or_cancel_cb"
@@ -10085,7 +10098,7 @@
       "callback": "hs_crack_overlay_deleted_cb",
       "event": "LV_EVENT_DELETE",
       "user_data": "NULL",
-      "line": 71692,
+      "line": 72034,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::hs_crack_overlay_deleted_cb"
@@ -10100,7 +10113,7 @@
       "callback": "hs_crack_close_or_cancel_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 71850,
+      "line": 72192,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::hs_crack_close_or_cancel_cb"
@@ -10115,7 +10128,7 @@
       "callback": "hs_crack_add_to_queue_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 71861,
+      "line": 72203,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::hs_crack_add_to_queue_cb"
@@ -10130,7 +10143,7 @@
       "callback": "hs_crack_dismiss_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 71875,
+      "line": 72217,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::hs_crack_dismiss_cb"
@@ -10145,7 +10158,7 @@
       "callback": "callback",
       "event": "LV_EVENT_CLICKED",
       "user_data": "user_data",
-      "line": 74030,
+      "line": 74372,
       "construction_path": [
         {
           "condition": "(callback)",
@@ -10190,7 +10203,7 @@
       "callback": "wpa_auditor_resume_source_changed_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 74114,
+      "line": 74456,
       "construction_path": [
         {
           "condition": "(!valid)",
@@ -10210,7 +10223,7 @@
       "callback": "wpa_auditor_resume_source_changed_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 74136,
+      "line": 74478,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::wpa_auditor_resume_source_changed_cb"
@@ -10225,7 +10238,7 @@
       "callback": "wpa_auditor_select_asset_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "(void *)(uintptr_t)(i + 1U)",
-      "line": 75718,
+      "line": 76060,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::wpa_auditor_select_asset_cb"
@@ -10240,7 +10253,7 @@
       "callback": "wpa_auditor_back_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 77161,
+      "line": 77503,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::wpa_auditor_back_cb"
@@ -10257,7 +10270,7 @@
       "callback": "wpa_auditor_batch_wordlist_changed_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 77459,
+      "line": 77801,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::wpa_auditor_batch_wordlist_changed_cb"
@@ -10272,7 +10285,7 @@
       "callback": "wpa_auditor_back_cb",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 77665,
+      "line": 78007,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::wpa_auditor_back_cb"
@@ -10289,7 +10302,7 @@
       "callback": "wpa_auditor_source_filter_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 77865,
+      "line": 78207,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::wpa_auditor_source_filter_cb"
@@ -10304,7 +10317,7 @@
       "callback": "wpa_auditor_state_filter_cb",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 77884,
+      "line": 78226,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::wpa_auditor_state_filter_cb"
@@ -10319,7 +10332,7 @@
       "callback": "sta_mac_ui_back_clicked",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 78615,
+      "line": 78957,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sta_mac_ui_back_clicked"
@@ -10334,7 +10347,7 @@
       "callback": "sta_mac_ui_target_changed",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 78648,
+      "line": 78990,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sta_mac_ui_target_changed"
@@ -10349,7 +10362,7 @@
       "callback": "sta_mac_ui_refresh_clicked",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 78677,
+      "line": 79019,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sta_mac_ui_refresh_clicked"
@@ -10364,7 +10377,7 @@
       "callback": "sta_mac_ui_mode_changed",
       "event": "LV_EVENT_VALUE_CHANGED",
       "user_data": "NULL",
-      "line": 78696,
+      "line": 79038,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sta_mac_ui_mode_changed"
@@ -10379,7 +10392,7 @@
       "callback": "sta_mac_ui_fixed_focus",
       "event": "LV_EVENT_FOCUSED",
       "user_data": "NULL",
-      "line": 78717,
+      "line": 79059,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sta_mac_ui_fixed_focus"
@@ -10394,7 +10407,7 @@
       "callback": "sta_mac_ui_fixed_focus",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 78719,
+      "line": 79061,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sta_mac_ui_fixed_focus"
@@ -10409,7 +10422,7 @@
       "callback": "sta_mac_ui_apply_clicked",
       "event": "LV_EVENT_CLICKED",
       "user_data": "NULL",
-      "line": 78725,
+      "line": 79067,
       "construction_path": [],
       "callback_candidates": [
         "main/main.c::sta_mac_ui_apply_clicked"
@@ -10424,7 +10437,7 @@
       "callback": "sta_mac_ui_keyboard_done",
       "event": "LV_EVENT_READY",
       "user_data": "NULL",
-      "line": 78741,
+      "line": 79083,
       "construction_path": [
         {
           "condition": "(sta_mac_ui.keyboard)",
@@ -10444,7 +10457,7 @@
       "callback": "sta_mac_ui_keyboard_done",
       "event": "LV_EVENT_CANCEL",
       "user_data": "NULL",
-      "line": 78743,
+      "line": 79085,
       "construction_path": [
         {
           "condition": "(sta_mac_ui.keyboard)",
@@ -10464,7 +10477,7 @@
       "callback": "touch_activity_cb",
       "event": "LV_EVENT_PRESSED",
       "user_data": "NULL",
-      "line": 78926,
+      "line": 79268,
       "construction_path": [
         {
           "condition": "(touch_indev)",
@@ -10484,7 +10497,7 @@
       "callback": "observer_touch_release_cb",
       "event": "LV_EVENT_RELEASED",
       "user_data": "NULL",
-      "line": 78927,
+      "line": 79269,
       "construction_path": [
         {
           "condition": "(touch_indev)",
@@ -10495,6 +10508,195 @@
         "main/main.c::observer_touch_release_cb"
       ],
       "disposition": "not-wired",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard.c::app_keyboard_create::event-0",
+      "owner": "main/app_keyboard.c::app_keyboard_create",
+      "object_expression": "keyboard",
+      "callback": "keyboard_deleted",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "b",
+      "line": 65,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard.c::keyboard_deleted"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard.c::app_keyboard_set_textarea::event-0",
+      "owner": "main/app_keyboard.c::app_keyboard_set_textarea",
+      "object_expression": "textarea",
+      "callback": "textarea_deleted",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "b",
+      "line": 77,
+      "construction_path": [
+        {
+          "condition": "(b && b->textarea != textarea)",
+          "branch": "then"
+        },
+        {
+          "condition": "(textarea)",
+          "branch": "then"
+        }
+      ],
+      "callback_candidates": [
+        "main/app_keyboard.c::textarea_deleted"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_navigation.c::select_object::event-0",
+      "owner": "main/app_keyboard_navigation.c::select_object",
+      "object_expression": "obj",
+      "callback": "selected_deleted",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 74,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard_navigation.c::selected_deleted"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_navigation.c::browse_object::event-0",
+      "owner": "main/app_keyboard_navigation.c::browse_object",
+      "object_expression": "row",
+      "callback": "browse_row_deleted",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 87,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard_navigation.c::browse_row_deleted"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area::event-0",
+      "owner": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area",
+      "object_expression": "area",
+      "callback": "scroll_marker",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 127,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard_navigation.c::scroll_marker"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area_activatable::event-0",
+      "owner": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area_activatable",
+      "object_expression": "area",
+      "callback": "activate_marker",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 135,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard_navigation.c::activate_marker"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_escape::event-0",
+      "owner": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_escape",
+      "object_expression": "button",
+      "callback": "escape_marker",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 143,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard_navigation.c::escape_marker"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_tile::event-0",
+      "owner": "main/app_keyboard_navigation.c::app_keyboard_navigation_register_tile",
+      "object_expression": "tile",
+      "callback": "tile_marker",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 155,
+      "construction_path": [
+        {
+          "condition": "(tile && !is_tile(tile))",
+          "branch": "then"
+        }
+      ],
+      "callback_candidates": [
+        "main/app_keyboard_navigation.c::tile_marker"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_navigation.c::app_keyboard_navigation_set_tabs::event-0",
+      "owner": "main/app_keyboard_navigation.c::app_keyboard_navigation_set_tabs",
+      "object_expression": "bar",
+      "callback": "tabs_deleted",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 171,
+      "construction_path": [
+        {
+          "condition": "(bar != tab_bar)",
+          "branch": "then"
+        },
+        {
+          "condition": "(bar)",
+          "branch": "then"
+        }
+      ],
+      "callback_candidates": [
+        "main/app_keyboard_navigation.c::tabs_deleted"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_rotation.c::button::event-0",
+      "owner": "main/app_keyboard_rotation.c::button",
+      "object_expression": "btn",
+      "callback": "cb",
+      "event": "LV_EVENT_CLICKED",
+      "user_data": "NULL",
+      "line": 45,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard_rotation.c::accept",
+        "main/app_keyboard_rotation.c::decline"
+      ],
+      "disposition": "retained",
+      "reachable_ui_functions": []
+    },
+    {
+      "id": "main/app_keyboard_rotation.c::show_prompt::event-0",
+      "owner": "main/app_keyboard_rotation.c::show_prompt",
+      "object_expression": "overlay",
+      "callback": "deleted",
+      "event": "LV_EVENT_DELETE",
+      "user_data": "NULL",
+      "line": 62,
+      "construction_path": [],
+      "callback_candidates": [
+        "main/app_keyboard_rotation.c::deleted"
+      ],
+      "disposition": "retained",
       "reachable_ui_functions": []
     },
     {

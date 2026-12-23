@@ -1,7 +1,10 @@
 {
   "version": 1,
   "reviewed_sources": {
-    "main/main.c": "b8e9035a8a43674af33f390753ea336b1120f44da44829dc41a5a784153d420a",
+    "main/main.c": "9cdc9c3878191c008764200d1409642833459fa0ec93f3b6fe0d7e9f6806fe0f",
+    "main/app_keyboard.c": "d7daa6a4b660393d0703298fe0f7f5cc58050e13dd1fb950266c7093f9aef2d6",
+    "main/app_keyboard_navigation.c": "715faec621acd4bb36eb81a68107c1a2ace864d4f26b56df0fbd16f579f8bc92",
+    "main/app_keyboard_rotation.c": "d5f94b6aa2fcb899ea57b9a9f67239ced63b7b5eca3389ab300216f525dd5c61",
     "main/observer_view.inc": "a9cfc99c228f9bd033e218f07829214806a6fdd95cebdd24953031a9321fae46",
     "main/observer_details.inc": "525ce30632c279983e65460c6ab91ce412870c37af3ea92ece8dbcbaeb679ef5",
     "main/screens/cgw_parser.c": "fb14c2c40a5129332c620adab9ab5f477beb8833950130a18a172b70980803a0",
@@ -573,6 +576,17 @@
     "[\"main/main.c::deauth_forensic_open_cb\",\"ctx->deauth_forensic_da_dropdown\",\"deauth_forensic_filter_cb\",\"LV_EVENT_VALUE_CHANGED\",\"ctx\",[]]": "ui.deauth_forensic_open_cb.ctx--deauth_forensic_da_dropdown.value_changed.6b7bbcd00158",
     "[\"main/main.c::deauth_forensic_open_cb\",\"ctx->deauth_forensic_reason_dropdown\",\"deauth_forensic_filter_cb\",\"LV_EVENT_VALUE_CHANGED\",\"ctx\",[]]": "ui.deauth_forensic_open_cb.ctx--deauth_forensic_reason_dropdown.value_changed.f5923030b06e",
     "[\"main/main.c::deauth_forensic_open_cb\",\"ctx->deauth_forensic_frame_dropdown\",\"deauth_forensic_filter_cb\",\"LV_EVENT_VALUE_CHANGED\",\"ctx\",[]]": "ui.deauth_forensic_open_cb.ctx--deauth_forensic_frame_dropdown.value_changed.216a88cfd85e",
-    "[\"main/main.c::show_deauth_detector_page\",\"forensic_open\",\"deauth_forensic_open_cb\",\"LV_EVENT_CLICKED\",\"ctx\",[]]": "ui.show_deauth_detector_page.forensic_open.clicked.8ecc963dd33c"
+    "[\"main/main.c::show_deauth_detector_page\",\"forensic_open\",\"deauth_forensic_open_cb\",\"LV_EVENT_CLICKED\",\"ctx\",[]]": "ui.show_deauth_detector_page.forensic_open.clicked.8ecc963dd33c",
+    "[\"main/app_keyboard.c::app_keyboard_create\",\"keyboard\",\"keyboard_deleted\",\"LV_EVENT_DELETE\",\"b\",[]]": "ui.app_keyboard_create.keyboard.delete.7a1dd8bad945",
+    "[\"main/app_keyboard.c::app_keyboard_set_textarea\",\"textarea\",\"textarea_deleted\",\"LV_EVENT_DELETE\",\"b\",[[\"(b && b->textarea != textarea)\",\"then\"],[\"(textarea)\",\"then\"]]]": "ui.app_keyboard_set_textarea.textarea.delete.3825a38a2a20",
+    "[\"main/app_keyboard_navigation.c::select_object\",\"obj\",\"selected_deleted\",\"LV_EVENT_DELETE\",\"NULL\",[]]": "ui.select_object.obj.delete.0eae33cc0b54",
+    "[\"main/app_keyboard_navigation.c::browse_object\",\"row\",\"browse_row_deleted\",\"LV_EVENT_DELETE\",\"NULL\",[]]": "ui.browse_object.row.delete.864f647416a5",
+    "[\"main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area\",\"area\",\"scroll_marker\",\"LV_EVENT_DELETE\",\"NULL\",[]]": "ui.app_keyboard_navigation_register_scroll_area.area.delete.31b9c5f3ee2d",
+    "[\"main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area_activatable\",\"area\",\"activate_marker\",\"LV_EVENT_DELETE\",\"NULL\",[]]": "ui.app_keyboard_navigation_register_scroll_area_activatable.area.delete.3d5a644552ba",
+    "[\"main/app_keyboard_navigation.c::app_keyboard_navigation_register_escape\",\"button\",\"escape_marker\",\"LV_EVENT_DELETE\",\"NULL\",[]]": "ui.app_keyboard_navigation_register_escape.button.delete.4fabf81f613c",
+    "[\"main/app_keyboard_navigation.c::app_keyboard_navigation_register_tile\",\"tile\",\"tile_marker\",\"LV_EVENT_DELETE\",\"NULL\",[[\"(tile && !is_tile(tile))\",\"then\"]]]": "ui.app_keyboard_navigation_register_tile.tile.delete.0e976c343950",
+    "[\"main/app_keyboard_navigation.c::app_keyboard_navigation_set_tabs\",\"bar\",\"tabs_deleted\",\"LV_EVENT_DELETE\",\"NULL\",[[\"(bar != tab_bar)\",\"then\"],[\"(bar)\",\"then\"]]]": "ui.app_keyboard_navigation_set_tabs.bar.delete.7738aa298ec9",
+    "[\"main/app_keyboard_rotation.c::button\",\"btn\",\"cb\",\"LV_EVENT_CLICKED\",\"NULL\",[]]": "ui.button.btn.clicked.3273ee22b84d",
+    "[\"main/app_keyboard_rotation.c::show_prompt\",\"overlay\",\"deleted\",\"LV_EVENT_DELETE\",\"NULL\",[]]": "ui.show_prompt.overlay.delete.702c6cb20717"
   }
 }

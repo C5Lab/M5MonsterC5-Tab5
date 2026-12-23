@@ -1,0 +1,2026 @@
+{
+  "format": 1,
+  "source_hashes": {
+    "main/main.c": "9cdc9c3878191c008764200d1409642833459fa0ec93f3b6fe0d7e9f6806fe0f",
+    "main/app_keyboard.c": "d7daa6a4b660393d0703298fe0f7f5cc58050e13dd1fb950266c7093f9aef2d6",
+    "main/app_keyboard_navigation.c": "715faec621acd4bb36eb81a68107c1a2ace864d4f26b56df0fbd16f579f8bc92",
+    "main/app_keyboard_rotation.c": "d5f94b6aa2fcb899ea57b9a9f67239ced63b7b5eca3389ab300216f525dd5c61",
+    "main/observer_view.inc": "a9cfc99c228f9bd033e218f07829214806a6fdd95cebdd24953031a9321fae46",
+    "main/observer_details.inc": "525ce30632c279983e65460c6ab91ce412870c37af3ea92ece8dbcbaeb679ef5",
+    "main/screens/cgw_parser.c": "fb14c2c40a5129332c620adab9ab5f477beb8833950130a18a172b70980803a0",
+    "main/screens/nfc_detail_screen.c": "4ca76dc371a9296fd7110e42642589fabf614e1e0fd1e92e13be34966843b78e",
+    "main/screens/nfc_emulate_screen.c": "eaad433ff6c3aa6c4d64f6a15ca88bb84e09942e9a3550e3747aab92cd7ec43b",
+    "main/screens/nfc_list_screen.c": "b71522b10f333ed688ffa0ef9d968cf24b3b951b778da9c3d2bf95a57d5bc028",
+    "main/screens/nfc_parser.c": "b35b82bb4c3452e585af6f61f3bdc7166b21b98b5b9ff25104d097ff4f496f92",
+    "main/screens/nfc_read_screen.c": "1438c8887ac0cac6e44bb595f97a2f33c823936a9212524fc23d6643488ddce5",
+    "main/screens/nfc_screen.c": "d17f723e42175b179169a0049a17563df78aee471fa843988c5fb364b7fececd",
+    "main/screens/nfc_uart.c": "b9338899073d9362ac23e0dde90b8381e19ff251acb220a8eb6aacdf2b9a6259",
+    "main/screens/psram_dynarr.c": "4aaa8f12da0366512e8f2db52efb57332b2c1c09ad5cab774ad138c5b7b1b289",
+    "main/screens/subghz_hunter_screen.c": "f744453e00a8858a374bad70a639b99c9e1b8034850b33daa4887f70d5652f47",
+    "main/screens/subghz_hunter_settings_screen.c": "c5f5a97fece2a5e3fc33bf73f94f6110c94f5f0c63bdfc18c99842a9ebc80d4e",
+    "main/screens/subghz_jammer_screen.c": "f3a60925c1db4482a92284facf6c2d56d879ac93e528bf3c4083cc1dec747a12",
+    "main/screens/subghz_listen_screen.c": "a6ddafd112731470539cb1b2a31214495115596af127594e0626aec7e306fa9b",
+    "main/screens/subghz_listen_settings_screen.c": "9510abf5a03ee304b72f3d1800de0d6cfed17ab9158118c4757a934a09797526",
+    "main/screens/subghz_manage_screen.c": "678e6dae6aaa871ad269d2dfc81bb1ff85a45578e4d0b7dc42364aa8dd97293f",
+    "main/screens/subghz_parser.c": "89b86b822afd3493e5aaa8d08e36fb6c94cb3b77fdbefb91e8ed60f8bd23f30f",
+    "main/screens/subghz_rf_settings.c": "78a0998f4b159fb6e640df70c7a84a48e9e72a41b7bf4197f333363389456a03",
+    "main/screens/subghz_scanner_screen.c": "622d4c3c0f5bd37b9ba9b955b75a6916d44446c1ee2ff7d823ff25ffd64b6433",
+    "main/screens/subghz_scanner_settings_screen.c": "cc60f4de2b747ed2dae5f6ebc6116d841f1ae96f2a445f31353d117748426a2d",
+    "main/screens/subghz_screen.c": "85f21ed45df51d21220905786c48a6c87ff2e1e4cffc0400103e84ae17e27660",
+    "main/screens/subghz_settings_screen.c": "b69bf4e89e04d73af276a289c172801d0226516256e8b4fd16e54b288a8d0e75",
+    "main/screens/subghz_signal_list.c": "bb481e26cb65d92f23b3cb11b4fb685028a356753570dd030fdcf42df0be8451",
+    "main/screens/subghz_tesla_screen.c": "3e4e1f8f381ba7b75945230ac0a70073163e7139063f87070492ad340d96282a",
+    "main/screens/subghz_text_input_popup.c": "88bb5eb011e46245b7f95d8314c1551eb3c1129b8de1ad70f742d21e02a5337a",
+    "main/screens/subghz_weather_screen.c": "d192622321de952d3e1450b2dbc9fc4f2e14df1e020e48d530adcd17c5e49910",
+    "main/screens/tool_order_screen.c": "a650ac0b9654e6bdfc42c34e232a55d501cbf5ab6bedc331ff4b2483a030b928",
+    "main/screens/wifi_analyzer_screen.c": "55beedc43ffc40cad71bfa0e08661c6137566b9aa6cf94d309d77bb0d8e5cf42"
+  },
+  "decisions": {
+    "main/app_keyboard.c::app_keyboard_create::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard.c::app_keyboard_set_textarea::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_navigation.c::app_keyboard_navigation_register_escape::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_navigation.c::app_keyboard_navigation_register_scroll_area_activatable::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_navigation.c::app_keyboard_navigation_register_tile::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_navigation.c::app_keyboard_navigation_set_tabs::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_navigation.c::browse_object::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_navigation.c::select_object::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_rotation.c::button::event-0": {
+      "status": "pending"
+    },
+    "main/app_keyboard_rotation.c::show_prompt::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::adhoc_probe_click_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::adhoc_probe_click_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::adhoc_show_probes_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::adhoc_show_probes_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::app_main::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::app_main::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::arp_host_click_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::arp_list_hosts_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_spam_rebuild_ssid_grid::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_spam_start_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_ssids_add_new_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_ssids_add_new_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_ssids_add_new_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_ssids_add_new_cb::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_ssids_add_new_cb::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::beacon_ssids_add_new_cb::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::compromised_add_single_file_controls::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::compromised_add_single_file_controls::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::compromised_transfer_show_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::create_scan_time_spinbox_row::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::create_scan_time_spinbox_row::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::create_small_tile::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::create_status_bar::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::create_status_bar::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::create_status_bar::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::create_status_bar::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::create_status_bar::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::create_tab_bar::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::create_tab_bar::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::create_tab_bar::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::create_tab_bar::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::create_tile::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_detector_picker_open::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_detector_picker_open::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_detector_picker_open::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_detector_pmkid_warning_open::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_detector_pmkid_warning_open::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_detector_render_networks::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_forensic_open_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_forensic_open_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_forensic_open_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_forensic_open_cb::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::deauth_forensic_open_cb::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::do_karma_attack_start::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::espshark_create_action_card::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::ft_baud_create_row::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::gitm_make_button::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::gitm_make_field::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::gitm_make_field::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::gitm_make_section::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::gitm_render_net_list::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::home_mgmt_refresh::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::home_mgmt_scan_task::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::hs_crack_show_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::hs_crack_show_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::hs_crack_show_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::hs_crack_show_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::iot_recon_add_topology_dot::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::iot_recon_add_topology_line::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::iot_recon_render_expanded_locked::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::iot_recon_render_pan_list_locked::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::karma2_fetch_probes::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::karma2_fetch_probes::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::karma_probe_click_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::karma_probe_click_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::karma_probe_click_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::karma_show_probes_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::lock_screen_activate::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::lock_screen_activate::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::lock_screen_activate::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::nmap_list_hosts_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::nmap_list_hosts_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::nmap_show_scan_type_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::nmap_show_scan_type_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::nmap_show_scan_type_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::nmap_show_scan_type_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::nmap_start_scan::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::observer_add_client_row::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::observer_add_network_tile::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::observer_add_network_tile::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::ota_create_info_slot_card::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::ota_make_textarea::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::ota_make_textarea::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::ota_open_monitor::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::ota_release_list_add_line::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::ota_rf_confirm_install::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::ota_rf_confirm_install::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::ota_scan_btn_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::ota_scan_task::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_map_add_line::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_map_add_mode_button::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_map_add_topology_card::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_map_render_stage::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_map_show_node_quick_view::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_add_detail_action::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_add_header::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_add_tool_button::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_create_analysis_list::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_dns_domain_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_inventory_mode_button::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_investigation_mode_button::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_map_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_map_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_map_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_packet_detail_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_protocols_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-10": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-11": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-12": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-13": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_capture_page::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_file_list::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_inventory::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_investigation::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_investigation::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_investigation::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_render_packet_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_show_device_profile::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_show_dns_top::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_show_objects::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_show_summary_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::pcap_viewer_small_action::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::rogue_gitm_pass_row::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::rogue_gitm_pass_row::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::scan_filter_action_button::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::screen_timeout_timer_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::sd_admin_back_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::sd_admin_back_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_adhoc_portal_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_adhoc_portal_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_adhoc_portal_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_airtag_scan_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_antisurv_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_antisurv_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_antisurv_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_antisurv_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_ap_radar_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_ap_radar_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_ap_radar_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_arp_poison_page::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::show_beacon_spam_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_beacon_ssids_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_beacon_ssids_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_blackout_active_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_blackout_confirm_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_blackout_confirm_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_bluetooth_menu_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_bt_locator_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_bt_scan_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_bt_scan_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_bt_scan_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_cleanup_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_cleanup_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_data_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_delete_confirm::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_delete_confirm::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_delete_confirm::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-10": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-11": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-12": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-13": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_compromised_file_page::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-10": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-11": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_detector_page::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_deauth_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_esp_modem_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_esp_modem_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_espshark_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_evil_twin_connect_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_evil_twin_connect_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_evil_twin_passwords_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_evil_twin_passwords_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_evil_twin_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_evil_twin_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_evil_twin_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_ft_baud_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_gitm_exit_confirm::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_gitm_exit_confirm::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_gitm_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_gitm_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_gitm_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_gitm_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_global_attacks_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_global_handshaker_active_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_global_handshaker_confirm_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_global_handshaker_confirm_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_handshaker_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_handshaker_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_handshaker_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_hidden_ssid_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_hidden_ssid_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_hidden_ssid_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_hidden_ssid_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_hidden_ssid_popup::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_hidden_ssid_popup::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_hidden_ssid_popup::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-10": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-11": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_home_mgmt_overlay::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::show_jammer_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_jammer_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_jammer_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_karma2_attack_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_karma2_attack_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_karma2_html_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_karma2_html_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_karma_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_karma_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_karma_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_mitm_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_mitm_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_mitm_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_mitm_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_mitm_popup::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_mitm_popup::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_network_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_network_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_nmap_page::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::show_no_board_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_exit_confirm::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_exit_confirm::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_observer_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-10": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-11": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_ota_page::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::show_phishing_portal_active_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_phishing_portal_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_phishing_portal_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_phishing_portal_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_phishing_portal_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_pixie_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_pixie_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_portal_data_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_red_team_disclaimer_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_red_team_disclaimer_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_red_team_settings_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_red_team_settings_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_ap_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_ap_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_ap_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_ap_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_gitm_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_gitm_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_gitm_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_rogue_gitm_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_sae_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_deauth_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_filter_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_filter_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_filter_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_filter_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_filter_popup::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_filter_popup::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_time_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_time_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_time_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_scan_time_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_screen_brightness_popup::event-0": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.brightness",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_settings_navigation_and_local_value"
+    },
+    "main/main.c::show_screen_brightness_popup::event-1": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.brightness",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_settings_navigation_and_local_value"
+    },
+    "main/main.c::show_screen_brightness_popup::event-2": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "tab5.back",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_settings_navigation_and_local_value"
+    },
+    "main/main.c::show_screen_lock_popup::event-0": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.screen-lock",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_timeout_and_lock_values_use_named_popup_controls"
+    },
+    "main/main.c::show_screen_lock_popup::event-1": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.screen-lock.auto",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_timeout_and_lock_values_use_named_popup_controls"
+    },
+    "main/main.c::show_screen_lock_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_screen_lock_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_screen_rotation_popup::event-0": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.rotation",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_timeout_and_lock_values_use_named_popup_controls"
+    },
+    "main/main.c::show_screen_rotation_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_screen_rotation_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_screen_timeout_popup::event-0": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.screen-timeout",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_timeout_and_lock_values_use_named_popup_controls"
+    },
+    "main/main.c::show_screen_timeout_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_admin_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_warning_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_sd_warning_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_settings_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_snifferdog_active_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_snifferdog_confirm_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_snifferdog_confirm_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_splash_screen::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::show_sta_mac_settings_page::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::show_theme_popup::event-0": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.theme.dark",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_theme_values_use_named_popup_controls"
+    },
+    "main/main.c::show_theme_popup::event-1": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.theme.dashboard",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_theme_values_use_named_popup_controls"
+    },
+    "main/main.c::show_theme_popup::event-2": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.theme.boot-sound",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_theme_values_use_named_popup_controls"
+    },
+    "main/main.c::show_theme_popup::event-3": {
+      "status": "mapped",
+      "tile": "33",
+      "path": "settings.theme.alert-sound",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_theme_values_use_named_popup_controls"
+    },
+    "main/main.c::show_theme_popup::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_time_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_time_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_version_mismatch_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_version_mismatch_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_home_confirm::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_home_confirm::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_page::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_menu::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_menu::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_menu::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_menu::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_menu::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_menu::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_popup::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_popup::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_popup::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_popup::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_popup::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::show_wardrive_upload_popup::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::show_wifi_analyzer_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_wpa_psk_auditor_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_wpa_psk_auditor_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_wpa_psk_auditor_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_wpasec_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_wps_active_popup::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_zig_recon_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::show_zig_recon_page::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::show_zig_recon_page::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::show_zig_recon_page::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::time_add_switch_row::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::update_popup_content::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_autoup_make_btn::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_btn_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_btn_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_btn_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_btn_cb::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_btn_cb::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_btn_cb::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_btn_cb::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_refresh::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_refresh::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_scan_btn_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_scan_btn_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_blacklist_scan_btn_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_gps_debug_btn_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_gps_debug_btn_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_gps_debug_btn_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-10": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-11": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-12": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-13": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-14": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-15": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-16": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-17": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-18": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-19": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-7": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-8": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_setup_btn_cb::event-9": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_create_credentials_prompt::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_create_credentials_prompt::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_create_credentials_prompt::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_create_credentials_prompt::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_create_credentials_prompt::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_create_credentials_prompt::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_create_credentials_prompt::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_ensure_wifi_connected::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_ensure_wifi_connected::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_ensure_wifi_connected::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::wardrive_wigle_render_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wifi_scan_task::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wifi_scan_task::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wpa_auditor_apply_saved_config::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wpa_auditor_apply_saved_config::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wpa_auditor_batch_render_card::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wpa_auditor_button_data::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wpa_auditor_catalog_render_locked::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wpa_auditor_show_loading_page::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_create_credentials_prompt::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_create_credentials_prompt::event-1": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_create_credentials_prompt::event-2": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_create_credentials_prompt::event-3": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_create_credentials_prompt::event-4": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_create_credentials_prompt::event-5": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_create_credentials_prompt::event-6": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_upload_task::event-0": {
+      "status": "pending"
+    },
+    "main/main.c::wpasec_upload_task::event-1": {
+      "status": "pending"
+    },
+    "main/screens/nfc_detail_screen.c::show_delete_confirm::event-0": {
+      "status": "pending"
+    },
+    "main/screens/nfc_detail_screen.c::show_delete_confirm::event-1": {
+      "status": "pending"
+    },
+    "main/screens/nfc_detail_screen.c::show_nfc_detail_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/nfc_detail_screen.c::show_nfc_detail_page::event-1": {
+      "status": "pending"
+    },
+    "main/screens/nfc_detail_screen.c::show_nfc_detail_page::event-2": {
+      "status": "pending"
+    },
+    "main/screens/nfc_list_screen.c::build_list::event-0": {
+      "status": "pending"
+    },
+    "main/screens/nfc_read_screen.c::show_nfc_read_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/nfc_read_screen.c::show_nfc_read_page::event-1": {
+      "status": "pending"
+    },
+    "main/screens/nfc_screen.c::nfc_create_tile::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_screen.c::build_page_and_start::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_screen.c::rebuild_rows::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_screen.c::show_action_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_screen.c::show_leave_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_screen.c::show_leave_popup::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_settings_screen.c::show_subghz_hunter_settings_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_settings_screen.c::show_subghz_hunter_settings_page::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_settings_screen.c::show_subghz_hunter_settings_page::event-2": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_settings_screen.c::show_subghz_hunter_settings_page::event-3": {
+      "status": "pending"
+    },
+    "main/screens/subghz_hunter_settings_screen.c::show_subghz_hunter_settings_page::event-4": {
+      "status": "pending"
+    },
+    "main/screens/subghz_jammer_screen.c::on_freq_tap::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_jammer_screen.c::on_freq_tap::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_jammer_screen.c::show_subghz_jammer_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_jammer_screen.c::show_subghz_jammer_page::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::configure_signal_row::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::on_freq_tap::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::on_freq_tap::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_action_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_leave_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_leave_popup::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_subghz_listen_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_subghz_listen_page::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_subghz_listen_page::event-2": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_subghz_listen_page::event-3": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_screen.c::show_tx_warn_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_listen_settings_screen.c::show_subghz_listen_settings_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_manage_screen.c::build_one_row::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_manage_screen.c::show_action_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_manage_screen.c::show_delete_confirm::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_manage_screen.c::show_delete_confirm::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_manage_screen.c::show_tx_count_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_manage_screen.c::show_tx_count_popup::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_scanner_screen.c::make_freq_tile::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_scanner_settings_screen.c::show_subghz_scanner_settings_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_scanner_settings_screen.c::show_subghz_scanner_settings_page::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_scanner_settings_screen.c::show_subghz_scanner_settings_page::event-2": {
+      "status": "pending"
+    },
+    "main/screens/subghz_scanner_settings_screen.c::show_subghz_scanner_settings_page::event-3": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::subghz_add_header_action::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::subghz_create_header::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::subghz_create_tile::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_settings_screen.c::show_subghz_settings_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_tesla_screen.c::show_subghz_tesla_page::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_text_input_popup.c::subghz_show_text_input_popup::event-0": {
+      "status": "pending"
+    },
+    "main/screens/subghz_text_input_popup.c::subghz_show_text_input_popup::event-1": {
+      "status": "pending"
+    },
+    "main/screens/subghz_text_input_popup.c::subghz_show_text_input_popup::event-2": {
+      "status": "pending"
+    },
+    "main/screens/subghz_text_input_popup.c::subghz_show_text_input_popup::event-3": {
+      "status": "pending"
+    },
+    "main/screens/tool_order_screen.c::button::event-0": {
+      "status": "pending"
+    },
+    "main/screens/tool_order_screen.c::render_grid::event-0": {
+      "status": "pending"
+    },
+    "main/screens/tool_order_screen.c::tool_order_screen_show::event-0": {
+      "status": "pending"
+    },
+    "main/screens/tool_order_screen.c::tool_order_screen_show::event-1": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::button::event-0": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::dropdown::event-0": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::edit_event::event-0": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::edit_event::event-1": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::make_panel::event-0": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::wa_screen_show::event-0": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::wa_screen_show::event-1": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::wa_screen_show::event-2": {
+      "status": "pending"
+    },
+    "main/screens/wifi_analyzer_screen.c::wa_screen_show::event-3": {
+      "status": "pending"
+    }
+  },
+  "tile_decisions": {
+    "main/main.c::create_attack_action_bar::ARP Poison": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Capture GW": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Deauth": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Evil Twin": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Handshaker": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Karma": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::MITM": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Nmap": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Radar": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Rogue AP": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::Rogue GITM": {
+      "status": "pending"
+    },
+    "main/main.c::create_attack_action_bar::SAE Overflow": {
+      "status": "pending"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Anti-Surv\"": {
+      "status": "route-only",
+      "path": "anti-surv",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Bluetooth\"": {
+      "status": "route-only",
+      "path": "bluetooth",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Compromised Data\"": {
+      "status": "route-only",
+      "path": "compromised-data",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Deauth Detector\"": {
+      "status": "route-only",
+      "path": "defence",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Global WiFi Attacks\"": {
+      "status": "route-only",
+      "path": "global-wifi",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"IoT\"": {
+      "status": "route-only",
+      "path": "mesh-recon",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Karma\"": {
+      "status": "route-only",
+      "path": "karma",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"NFC\"": {
+      "status": "route-only",
+      "path": "nfc",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Network Observer\"": {
+      "status": "route-only",
+      "path": "network-observer",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Sub-GHz\"": {
+      "status": "route-only",
+      "path": "subghz",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"Wardrive\"": {
+      "status": "route-only",
+      "path": "wardrive",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"WiFi Analyzer\"": {
+      "status": "route-only",
+      "path": "wifi-analyzer",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::create_uart_tiles_in_container::\"WiFi Scan & Attack\"": {
+      "status": "route-only",
+      "path": "wifi-scan",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::show_beacon_spam_page::\"List SSIDs\"": {
+      "status": "route-only",
+      "path": "global-wifi.beacon-spam.ssids.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_beacon_spam_page::\"Start Spam\"": {
+      "status": "blocked",
+      "path": "global-wifi.beacon-spam.start",
+      "reason": "beacon_spam_tile_event_cb directly calls beacon_spam_start_cb; needs explicit active scope, owner and outcome",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_bluetooth_menu_page::\"AirTag Scan\"": {
+      "status": "blocked",
+      "path": "bluetooth.airtag.open",
+      "reason": "show_airtag_scan_page automatically sends scan_airtag and starts a worker",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_bluetooth_nested_routes_require_explicit_operation_contract"
+    },
+    "main/main.c::show_bluetooth_menu_page::\"BT Scan & Locate\"": {
+      "status": "blocked",
+      "path": "bluetooth.scan.open",
+      "reason": "show_bt_scan_page automatically sends scan_bt",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_bluetooth_nested_routes_require_explicit_operation_contract"
+    },
+    "main/main.c::show_bluetooth_menu_page::\"Jammer\"": {
+      "status": "blocked",
+      "path": "bluetooth.jammer.open",
+      "reason": "show_jammer_page automatically starts an nRF24 probe worker",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_bluetooth_nested_routes_require_explicit_operation_contract"
+    },
+    "main/main.c::show_compromised_data_page::\"ESPShark\"": {
+      "status": "route-only",
+      "path": "compromised-data.espshark.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_compromised_data_page::\"Evil Twin Passwords\"": {
+      "status": "route-only",
+      "path": "compromised-data.evil-twin-passwords.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_compromised_data_page::\"Handshakes\"": {
+      "status": "route-only",
+      "path": "compromised-data.handshakes.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_compromised_data_page::\"Portal Data\"": {
+      "status": "route-only",
+      "path": "compromised-data.portal-data.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_compromised_data_page::\"Wardrive Files\"": {
+      "status": "route-only",
+      "path": "compromised-data.wardrive-files.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_global_attacks_page::\"Beacon Spam\"": {
+      "status": "route-only",
+      "path": "global-wifi.beacon-spam.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_global_attacks_page::\"Blackout\"": {
+      "status": "route-only",
+      "path": "global-wifi.blackout.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_global_attacks_page::\"Capture GW\"": {
+      "status": "route-only",
+      "path": "global-wifi.gitm.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_global_attacks_page::\"Handshakes\"": {
+      "status": "route-only",
+      "path": "global-wifi.handshaker.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_global_attacks_page::\"Portal\"": {
+      "status": "route-only",
+      "path": "global-wifi.portal.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_global_attacks_page::\"Snifferdog\"": {
+      "status": "route-only",
+      "path": "global-wifi.snifferdog.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_global_wifi_and_compromised_routes_do_not_start_actions"
+    },
+    "main/main.c::show_internal_tiles::\"Ad Hoc Portal\"": {
+      "status": "route-only",
+      "path": "ad-hoc-portal",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::show_internal_tiles::\"Settings\"": {
+      "status": "route-only",
+      "path": "settings",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::show_internal_tiles::\"WPA PSK Auditor\"": {
+      "status": "route-only",
+      "path": "wpa-psk-auditor",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_top_level_tiles_open_in_offline_emulator"
+    },
+    "main/main.c::show_settings_page::\"Monster OTA\"": {
+      "status": "route-only",
+      "path": "settings.ota.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Monster SD Admin\"": {
+      "status": "route-only",
+      "path": "settings.sd-admin.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Red Team\"": {
+      "status": "route-only",
+      "path": "settings.red-team.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Scan Setup\"": {
+      "status": "route-only",
+      "path": "settings.scan-setup.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Screen Brightness\"": {
+      "status": "route-only",
+      "path": "settings.brightness.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Screen Lock\"": {
+      "status": "route-only",
+      "path": "settings.screen-lock.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Screen Rotation\"": {
+      "status": "route-only",
+      "path": "settings.rotation.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Screen Timeout\"": {
+      "status": "route-only",
+      "path": "settings.screen-timeout.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Theme\"": {
+      "status": "route-only",
+      "path": "settings.theme.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Time\"": {
+      "status": "route-only",
+      "path": "settings.time.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Tool Order\"": {
+      "status": "route-only",
+      "path": "settings.tool-order.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Transfer Speed\"": {
+      "status": "route-only",
+      "path": "settings.transfer-speed.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/main.c::show_settings_page::\"Wi-Fi MAC\"": {
+      "status": "route-only",
+      "path": "settings.wifi-mac.open",
+      "test": "tests/test_tab5_ui_cli_browser.py::test_all_settings_subtiles_have_named_routes"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_hunter": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_jammer": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_listen": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_manage": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_scanner": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_settings": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_tesla": {
+      "status": "pending"
+    },
+    "main/screens/subghz_screen.c::show_subghz_page::on_weather": {
+      "status": "pending"
+    },
+    "tools/ui_emulator/runtime/settings_system.c::show_internal_tiles::\"Module Status\"": {
+      "status": "pending"
+    },
+    "tools/ui_emulator/runtime/wpa_auditor.c::app_wpa_tick::\"WPA PSK Auditor\"": {
+      "status": "pending"
+    }
+  }
+}

@@ -49,7 +49,10 @@ def main():
             ("tab5 use internal", "[TAB5/CLI] selected INTERNAL"),
             ("tab5 tiles", "TILE=33 AVAILABLE=1 NAME=Settings"),
             ("tab5 controls", "[TAB5/CLI] CONTROLS GEN="),
-            ("tab5 open 33", "tile action dispatched"),
+            ("tab5 catalog", "PATH=settings.brightness"),
+            ("tab5 describe settings", "KIND=tile ID=33"),
+            ("tab5 open settings", "tile action dispatched"),
+            ("tab5 describe settings.brightness.open", "KIND=route"),
             ("tab5 controls", "LABEL=Screen Brightness"),
         ]
         for line, expected in steps:
@@ -62,7 +65,8 @@ def main():
         )
         assert brightness, "Settings brightness tile missing"
         handle = brightness.group(1)
-        followups = [(f"tab5 click {handle}", "ACTION dispatched"),
+        followups = [(f"tab5 click {handle}", "raw mutation unavailable"),
+                     ("tab5 run settings.brightness.open", "local-gui-opened"),
                      ("tab5 controls", "TYPE=slider ENABLED=1")]
         for line, expected in followups:
             result = command(link, line, expected)
@@ -81,7 +85,9 @@ def main():
         value = re.search(r"VALUE TYPE=slider DATA=(\d+)", transcript[-1])
         assert value, "Brightness value missing"
         for line, expected in [
-            (f"tab5 set {handle} {value.group(1)}", "SET dispatched"),
+            (f"tab5 set {handle} {value.group(1)}", "raw mutation unavailable"),
+            (f"tab5 set settings.brightness {value.group(1)}", "local-gui-updated"),
+            ("tab5 get settings.brightness", f"VALUE={value.group(1)}"),
             (f"tab5 get {handle}", "ERROR stale control"),
             ("tab5 back", "back dispatched"),
             ("tab5 back", "back dispatched"),
@@ -90,6 +96,28 @@ def main():
             result = command(link, line, expected)
             transcript.append(f"$ {line}\n{result}")
             print(f"PASS {line}")
+        result = command(link, "tab5 open settings", "tile action dispatched")
+        transcript.append(f"$ tab5 open settings\n{result}")
+        print("PASS tab5 open settings")
+        for path, route in [
+            ("settings.screen-timeout", "screen-timeout"),
+            ("settings.screen-lock.auto", "screen-lock"),
+            ("settings.rotation", "rotation"),
+            ("settings.theme.boot-sound", "theme"),
+        ]:
+            result = command(link, f"tab5 get {path}", f"PATH={path} VALUE=")
+            transcript.append(f"$ tab5 get {path}\n{result}")
+            value = re.search(rf"PATH={re.escape(path)} VALUE=(\d+)", result)
+            assert value, f"missing current value for {path}"
+            for line, expected in [
+                (f"tab5 run settings.{route}.open", "local-gui-opened"),
+                (f"tab5 set {path} {value.group(1)}", "local-gui-updated"),
+                (f"tab5 get {path}", f"VALUE={value.group(1)}"),
+                ("tab5 back", "back dispatched"),
+            ]:
+                result = command(link, line, expected)
+                transcript.append(f"$ {line}\n{result}")
+                print(f"PASS {line}")
         if any(re.search(r"assert failed|Guru Meditation|Stack protection fault", line,
                          re.IGNORECASE) for line in transcript):
             raise AssertionError("panic or assertion in serial transcript")

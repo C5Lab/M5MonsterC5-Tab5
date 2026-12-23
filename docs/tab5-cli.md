@@ -1,9 +1,11 @@
 # Tab5 USB CLI
 
-Status: implemented GUI control interface on branch `defence`, 22 December
-2026. This document describes the commands present in the current source and
-the limits of their verification. The original, broader semantic CLI contract
-and outstanding work are in [tab5-full-cli-plan.md](tab5-full-cli-plan.md).
+Status: semantic CLI expansion in progress on branch `defence`, 23 December
+2026. Temporary widget handles remain available for inspection; raw widget
+mutations have been disabled pending per-action review. The previous
+implementation and its historical device evidence are described below.
+See [the construction blueprint](../plans/tab5-cli-tile-coverage.md) for the
+remaining tile-by-tile scope.
 
 ## Connection and first steps
 
@@ -16,17 +18,18 @@ dedicated Defence session commands.
 tab5 tabs
 tab5 use internal
 tab5 tiles
-tab5 open 33
+tab5 open settings
 tab5 controls
-tab5 click <gen:id>
-tab5 controls
-tab5 get <gen:id>
+tab5 run settings.brightness.open
+tab5 get settings.brightness
+tab5 set settings.brightness 80
 tab5 back
 ```
 
 `tab5 tiles` reports the persisted tile IDs: 1–13 on an external JanOS tab,
 and 32–34 on Internal. Use the ID printed by `tiles`; labels may change with
-settings. `open` works when the tile grid is visible and the tile is enabled.
+settings. `open` accepts that number or a stable path from `tab5 catalog` and
+works when the tile grid is visible and the tile is enabled.
 `use` selects `internal`, `grove`, `usb`, or `mbus`, subject to the same module
 availability as the GUI. `status` reports the selected port and basic local
 Defence counters. `defense status` reports more Defence state.
@@ -40,45 +43,87 @@ handles. Every successful UI mutation also invalidates them. A removed,
 changed, hidden, disabled, or covered control is rejected. If `TRUNCATED=1`,
 the 512-entry snapshot limit was reached and later entries are unavailable.
 
-## Control commands
+## Stable semantic commands
+
+`tab5 catalog` lists the 16 top-level routes, 25 nested routes and nine
+reviewed Settings values. Route-only means
+the tile can be opened; its functional choices still need individual CLI IDs
+and tests. The named Settings routes include `settings.tool-order.open`,
+`settings.scan-setup.open`, `settings.wifi-mac.open`,
+`settings.red-team.open`, `settings.screen-timeout.open`,
+`settings.brightness.open`, `settings.rotation.open`,
+`settings.theme.open`, `settings.time.open`,
+`settings.screen-lock.open`, `settings.ota.open`,
+`settings.sd-admin.open`, and `settings.transfer-speed.open`.
+`tab5 describe <tile-path|nested-route>` reports its kind, guard and scope;
+it does not open the page.
+
+Named routes also cover the six Global WiFi tiles
+(`global-wifi.{blackout,handshaker,portal,snifferdog,beacon-spam,gitm}.open`),
+the five Compromised Data tiles (`compromised-data.*.open`), and
+`global-wifi.beacon-spam.ssids.open`. These run the existing GUI tile
+callback, which may display a confirmation, page or SD warning. The command
+reports only `local-gui-dispatched`; it does not report JanOS acceptance.
+`global-wifi.beacon-spam.start` is unavailable because its tile callback
+immediately calls the active start function. The three Bluetooth subtiles are
+also unavailable by semantic path for now: opening AirTag or BT Scan sends a
+scan command, and opening Jammer starts a module probe worker. Their command
+contracts need an explicit owner, Stop path and result before enabling them.
+
+| Command | Current behavior |
+| --- | --- |
+| `tab5 describe settings.brightness` | Integer range 1–100 and required page. |
+| `tab5 get settings.brightness` | Reads the current local GUI setting. |
+| `tab5 run settings.brightness.open` | Opens the popup only from the visible Internal Settings page. |
+| `tab5 set settings.brightness <1..100>` | Updates the visible slider through its GUI callbacks. |
+| `tab5 set settings.screen-timeout <0..4>` | 10 s, 30 s, 1 min, 5 min, or stays on; requires its popup. |
+| `tab5 set settings.screen-lock <0|1>` | Shows or hides the lock button; requires the lock popup. |
+| `tab5 set settings.screen-lock.auto <0|1>` | Enables or disables auto lock; requires the lock popup. |
+| `tab5 set settings.rotation <0..3>` | Saves a rotation choice; the new orientation takes effect on a later restart, which this command does not initiate. |
+| `tab5 set settings.theme.{dark,dashboard,alert-sound} <0|1>` | Uses the Theme popup switch callbacks. Dark mode rebuilds the local GUI. |
+| `tab5 set settings.theme.boot-sound <0..3>` | OFF, Nokia, Intel, or Star Wars; requires the Theme popup. |
+
+Each value above supports `get` and `describe`. A `set` reports
+`PERSISTENCE=not-verified`: the existing GUI callback may call NVS, but the
+CLI does not read NVS back. Firmware reports the local callback result, not a
+remote or physical effect. The browser test changed and restored each value;
+the physical test on COM18 set only the current value for four options.
+
+Firmware emits `[TAB5/CLI/1]` request IDs for these semantic commands, with a
+queued line and a local completion/rejection line. These lines report the
+Tab5 GUI action only. They are not JanOS acknowledgement or RF evidence.
+The browser emulator reports the same action content without a firmware queue.
+The route helper invokes the existing tile callback after checking that the
+Settings page and tile are visible, enabled and reachable. It scrolls the
+page ancestor for the last tile, Transfer Speed. The first implementation
+used a non-recursive scroll call and the last tile failed in the headless
+browser; the recursive call fixed that regression.
+
+## Temporary widget handles
 
 | Command | Current behavior |
 | --- | --- |
 | `tab5 describe <gen:id>` | Reports type, enabled state, label, and choices or value. |
 | `tab5 get <gen:id>` | Reads the current GUI value. Sensitive text is redacted. |
 | `tab5 options <gen:id>` | Lists dropdown or roller choices by numeric index; otherwise reads the value. |
-| `tab5 click <gen:id>` or `tab5 run <gen:id>` | Sends the button's `CLICKED` event to its existing GUI callback. |
-| `tab5 long <gen:id>` | Sends `LONG_PRESSED`, where the GUI uses it. |
-| `tab5 set <gen:id> <value>` | Sets a checkbox/switch (`0` or `1`), dropdown/roller (choice index), slider/arc/spinbox (number), or ordinary text field. |
-| `tab5 append <gen:id> <text>` | Adds text to an ordinary text field. |
-| `tab5 newline <gen:id>` | Adds a newline to a multiline text field. |
-| `tab5 commit <gen:id>` | Sends a text field's `READY` event. |
-| `tab5 secret <gen:id>` | Opens a no-device-echo prompt for a sensitive text field. |
+| `tab5 click/run/long/set/append/newline/commit/secret <gen:id> ...` | Rejected as a raw mutation. Use a reviewed, named semantic action. |
 | `tab5 back` | Uses the application's Escape/back navigation. |
 
-Quote values that contain spaces, for example `tab5 set 12:4 "Test SSID"`.
 The console accepts at most 127 characters per line and at most 95 bytes in
-one value. Long ordinary text can be built with `append`; hidden values have
-the same 95-byte limit. `secret` requires a live sensitive text control and
-does not print its value. It is also redacted by `get`. Use one Enter key for
-the hidden prompt; automated serial clients should send CR alone because this
-ESP-IDF linenoise configuration treats CR and LF as separate Enters.
-
-`ACTION dispatched` and `SET dispatched` mean a GUI callback/event ran. They
-do not establish that JanOS accepted a request, a transfer completed, or RF
-activity occurred. Re-run `controls`, inspect `get` and the GUI status, and
-use the relevant dedicated status command where available. Confirmation
-dialogs and the GUI's existing feature gates still apply.
+one value. Sensitive text is redacted by `get`. Named secret-setting actions
+need a new no-echo path before they are enabled. Older `ACTION dispatched`
+and `SET dispatched` transcripts are historical: they never established JanOS
+acceptance, transfer completion or RF activity.
 
 ## Browser emulator
 
 The Pages emulator has a **Tab5 command console** panel with the same parser
-and LVGL control operations. It offers a hidden password input for `tab5
-secret`. The browser transcript masks `set` and `append` values. Emulator
+and named Settings GUI actions. Raw secret entry is disabled in this build;
+the browser transcript still masks entered values. Emulator
 results are synthetic and do not prove UART, JanOS, RF, SD card, or hardware
 behavior.
 
-## Implementation notes
+## Historical implementation notes (before raw mutation block)
 
 - The `defense` and `tab5` parsers feed one eight-entry FreeRTOS queue. The
   console task captures the selected tab under the display lock; the 30 ms
@@ -103,7 +148,7 @@ behavior.
 - Dedicated `defense` syntax and the existing old deauth detector remain
   separate. The new generic CLI did not add JanOS commands or RF automation.
 
-## Verification on 22 December 2026
+## Historical verification on 22 December 2026
 
 - ESP-IDF 5.4.1 firmware build and COM18 app flash succeeded; esptool verified
   the written image hash. Final binary: `build/M5MonsterC5-Tab5.bin`, SHA-256
@@ -121,15 +166,36 @@ behavior.
   slider/spinbox access, invalid spinbox input, unavailable USB handling,
   stale handles and secret redaction.
   The Defence emulator regression tests also passed.
-- Source inventory currently reports 67 tile definitions and 541 firmware
-  event registration sites with no source hash drift. These are structural
-  counts, not proof that each nested option works through the CLI.
+- At that time, the source inventory reported 541 firmware event registration
+  sites. The refreshed inventory below includes the keyboard sources.
+
+## Current verification on 23 December 2026
+
+- Host C parser compiled with `-std=c11 -Wall -Wextra -Werror` and passed.
+- Docker/Emscripten emulator built. Ten headless browser tests passed,
+  including all top-level routes, 25 nested routes, the nine Settings values,
+  rejected raw widget mutation, and secret readback redaction.
+  Existing emulator suites also passed: Settings 5, Settings parity 3, Global
+  WiFi 4. The Defence UART contract passed 2 Python tests and its strict C
+  host test.
+- Fresh inventory: 552 firmware event registrations, 67 tile definitions, 110
+  navigation edges, zero source drift. The CLI ledger has 11 mapped event
+  registrations, 541 pending, 41 tile routes, 22 pending tiles and four
+  blocked nested tiles. `cli_coverage.py --complete` fails as expected.
+- ESP-IDF 5.4.1 firmware build passed. `build/M5MonsterC5-Tab5.bin` SHA-256:
+  `E5D9FEEAAA1DDF676BE1D87DD2CA1DAFE0EC319944E500CC49A484FC8ADA5158`.
+  `idf.py -B build -p COM18 -b 115200 app-flash` verified the written image
+  hash and reset the ESP32-P4. COM18 was USB VID 303A, PID 1001.
+- Physical USB smoke passed for navigation, brightness and unchanged values
+  of screen timeout, auto lock, rotation and boot sound. A separate smoke
+  confirmed password readback redaction and raw secret mutation rejection.
+  These tests did not verify NVS persistence, the display appearance, JanOS
+  results, RF or every functional control.
 
 ## Open questions and work for discussion
 
-- Should the next contract expose permanent, feature-specific action IDs,
-  asynchronous request IDs and completion events, or keep the generic GUI
-  handles as the public interface? The current handles are session snapshots.
+- Implement stable action IDs and completion signals for the remaining
+  controls. The current handles are session snapshots used for inspection.
 - Which features need independent `jobs`, `stop <feature>` and remote
   accepted/completed status? Today they are reached through visible GUI
   controls or the dedicated `defense` commands. `tab5 status` is not a full
@@ -141,8 +207,9 @@ behavior.
   The CLI can click its corresponding network rows after a scan; it cannot
   select a trace by coordinates. A direct `SHORT_CLICKED` without a pointer
   would be a no-op, so it is deliberately not exposed.
-- The 541 registration sites include navigation, focus, scroll, draw and
-  deletion callbacks, and were not individually exercised. Nested flows,
+- The 552 registration sites include navigation, focus, scroll, draw and
+  deletion callbacks. Of those, 541 remain pending a semantic decision;
+  several are UI mechanics rather than user actions. Nested flows,
   absent modules, each JanOS version and all actual SD/RF operations need
   their own evidence. Do not equate the current browser and COM18 smoke tests
   with that coverage.

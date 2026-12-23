@@ -54235,6 +54235,7 @@ static void deauth_detector_scan_cb(lv_event_t *e)
 typedef enum { CONSOLE_CLI_DEFENSE, CONSOLE_CLI_UI } console_cli_kind_t;
 typedef struct {
     console_cli_kind_t kind;
+    uint32_t request_id;
     tab_id_t bound_tab;
     bool bound_tab_captured;
     union {
@@ -54243,6 +54244,15 @@ typedef struct {
     } command;
 } console_cli_request_t;
 static QueueHandle_t console_cli_queue;
+static atomic_uint_fast32_t console_cli_next_request_id;
+/* Definitions live with the Settings popup below; the CLI runs earlier in
+ * this translation unit. */
+static lv_obj_t *screen_brightness_slider;
+static lv_obj_t *screen_brightness_popup_overlay;
+static lv_obj_t *screen_timeout_popup_overlay;
+static lv_obj_t *screen_lock_popup_overlay;
+static lv_obj_t *screen_rotation_popup_overlay;
+static lv_obj_t *theme_popup_overlay;
 
 static void console_cli_write(void *context, const char *line)
 {
@@ -54272,10 +54282,25 @@ static bool console_cli_enqueue(console_cli_request_t *request)
         printf("[TAB5/CLI] ERROR display busy; retry\n");
         return false;
     }
+    if (request->kind == CONSOLE_CLI_UI &&
+        (request->command.ui.action == TAB5_UI_CLI_CATALOG ||
+         request->command.ui.action == TAB5_UI_CLI_PATH_DESCRIBE ||
+         request->command.ui.action == TAB5_UI_CLI_PATH_GET ||
+         request->command.ui.action == TAB5_UI_CLI_PATH_SET ||
+         request->command.ui.action == TAB5_UI_CLI_PATH_RUN)) {
+        request->request_id = (uint32_t)atomic_fetch_add(&console_cli_next_request_id, 1U) + 1U;
+        if (!request->request_id)
+            request->request_id = (uint32_t)atomic_fetch_add(&console_cli_next_request_id, 1U) + 1U;
+    }
     if (xQueueSend(console_cli_queue, request, 0) != pdTRUE) {
         printf("[TAB5/CLI] ERROR console queue full; retry\n");
         return false;
     }
+    if (request->request_id)
+        printf("[TAB5/CLI/1] ID=%lu STATE=queued TAB=%s PATH=%s\n",
+               (unsigned long)request->request_id, tab_transport_name(request->bound_tab),
+               request->command.ui.action == TAB5_UI_CLI_CATALOG ? "catalog" :
+               request->command.ui.path);
     return true;
 }
 
@@ -54492,12 +54517,11 @@ static lv_obj_t *console_cli_find_tile(uint8_t id)
 
 static void console_cli_ui_help(void)
 {
-    printf("\n[TAB5/CLI] tab5 tabs | use internal|grove|usb|mbus | tiles | open <tile-id>\n"
-           "[TAB5/CLI] tab5 controls [offset] | describe|get|options|click|run|long|commit <gen:id>\n"
-           "[TAB5/CLI] tab5 set|append <gen:id> <value> | secret|newline <gen:id>\n"
-           "[TAB5/CLI] tab5 back | status\n"
-           "[TAB5/CLI] controls returns a generation-bound handle. Refresh after an action.\n"
-           "[TAB5/CLI] Use quotes for values with spaces. secret prompts without device echo.\n");
+    printf("\n[TAB5/CLI] tab5 tabs | use internal|grove|usb|mbus | tiles | open <tile-id|path>\n"
+           "[TAB5/CLI] tab5 catalog | describe|get <path> | set <path> <value> | run <path>\n"
+           "[TAB5/CLI] tab5 controls [offset] | describe|get|options <gen:id> | back | status\n"
+           "[TAB5/CLI] Raw widget mutation is disabled; use a named catalog action.\n"
+           "[TAB5/CLI] A GUI result is not JanOS acceptance or RF proof.\n");
 }
 
 static bool console_cli_tab_available(tab_id_t tab)
@@ -54509,6 +54533,342 @@ static bool console_cli_tab_available(tab_id_t tab)
     case TAB_MBUS: return mbus_detected && uart2_initialized;
     default: return false;
     }
+}
+
+static void settings_tile_event_cb(lv_event_t *e);
+static void screen_timeout_dropdown_cb(lv_event_t *e);
+static void screen_lock_switch_cb(lv_event_t *e);
+static void auto_lock_switch_cb(lv_event_t *e);
+static void screen_rotation_dropdown_cb(lv_event_t *e);
+static void theme_dashboard_switch_cb(lv_event_t *e);
+
+static bool console_cli_is_semantic(tab5_ui_cli_action_t action)
+{
+    return action == TAB5_UI_CLI_CATALOG ||
+           action == TAB5_UI_CLI_PATH_DESCRIBE ||
+           action == TAB5_UI_CLI_PATH_GET ||
+           action == TAB5_UI_CLI_PATH_SET ||
+           action == TAB5_UI_CLI_PATH_RUN;
+}
+
+/* A semantic command reports only the effect actually observed here. In
+ * particular, a local GUI event is not a JanOS command acknowledgement. */
+static bool console_cli_ui_semantic_execute(const tab5_ui_cli_request_t *request)
+{
+    if (request->action == TAB5_UI_CLI_CATALOG) {
+        for (uint8_t id = TO_WIFI_SCAN; id <= TO_ANALYZER; ++id)
+            printf("[TAB5/CLI] PATH=%s KIND=tile ID=%u COVERAGE=route-only\n",
+                   tab5_ui_cli_tile_path(id), (unsigned)id);
+        for (uint8_t id = TO_AUDITOR; id <= TO_ADHOC; ++id)
+            printf("[TAB5/CLI] PATH=%s KIND=tile ID=%u COVERAGE=route-only\n",
+                   tab5_ui_cli_tile_path(id), (unsigned)id);
+        printf("[TAB5/CLI] PATH=settings.brightness KIND=integer RANGE=1..100 "
+               "GUARD=brightness-popup-open EFFECT=local-gui\n");
+        printf("[TAB5/CLI] PATH=settings.screen-timeout KIND=choice RANGE=0..4 "
+               "GUARD=timeout-popup-open EFFECT=local-gui\n");
+        printf("[TAB5/CLI] PATH=settings.screen-lock KIND=boolean RANGE=0..1 "
+               "GUARD=lock-popup-open EFFECT=local-gui\n");
+        printf("[TAB5/CLI] PATH=settings.screen-lock.auto KIND=boolean RANGE=0..1 "
+               "GUARD=lock-popup-open EFFECT=local-gui\n");
+        printf("[TAB5/CLI] PATH=settings.rotation KIND=choice RANGE=0..3 "
+               "GUARD=rotation-popup-open EFFECT=next-restart\n");
+        printf("[TAB5/CLI] PATH=settings.theme.dark KIND=boolean RANGE=0..1 "
+               "GUARD=theme-popup-open EFFECT=gui-rebuild\n");
+        printf("[TAB5/CLI] PATH=settings.theme.dashboard KIND=boolean RANGE=0..1 "
+               "GUARD=theme-popup-open EFFECT=local-gui\n");
+        printf("[TAB5/CLI] PATH=settings.theme.boot-sound KIND=choice RANGE=0..3 "
+               "GUARD=theme-popup-open EFFECT=next-boot\n");
+        printf("[TAB5/CLI] PATH=settings.theme.alert-sound KIND=boolean RANGE=0..1 "
+               "GUARD=theme-popup-open EFFECT=local-gui\n");
+        for (size_t i = 0; i < tab5_ui_cli_route_count(); ++i) {
+            const tab5_ui_cli_route_t *entry = tab5_ui_cli_route_at(i);
+            printf("[TAB5/CLI] PATH=%s KIND=route GUARD=visible-owner-page "
+                   "COVERAGE=route-only\n", entry->path);
+        }
+        return true;
+    }
+    if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+        for (uint8_t id = TO_WIFI_SCAN; id <= TO_ADHOC; ++id) {
+            const char *path = tab5_ui_cli_tile_path(id);
+            if (path && !strcmp(path, request->path)) {
+                printf("[TAB5/CLI] PATH=%s KIND=tile ID=%u "
+                       "GUARD=visible-tile-grid COVERAGE=route-only "
+                       "EFFECT=gui-callback\n", path, (unsigned)id);
+                return true;
+            }
+        }
+    }
+    const tab5_ui_cli_route_t *route = tab5_ui_cli_route(request->path);
+    if (route && request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+        printf("[TAB5/CLI] PATH=%s KIND=route GUARD=visible-owner-page "
+               "COVERAGE=route-only EFFECT=gui-callback\n", route->path);
+        return true;
+    }
+    if (request->action != TAB5_UI_CLI_PATH_RUN) route = NULL;
+    if (route) {
+        lv_obj_t *root = NULL;
+        lv_event_cb_t callback = NULL;
+        if (route->scope == TAB5_UI_CLI_ROUTE_SETTINGS && current_tab == TAB_INTERNAL) {
+            root = internal_settings_page;
+            callback = settings_tile_event_cb;
+        } else if (current_tab >= TAB_GROVE && current_tab <= TAB_MBUS) {
+            tab_context_t *ctx = get_current_ctx();
+            if (ctx) switch (route->scope) {
+            case TAB5_UI_CLI_ROUTE_GLOBAL_WIFI:
+                root = ctx->global_attacks_page; callback = global_attack_tile_event_cb; break;
+            case TAB5_UI_CLI_ROUTE_COMPROMISED:
+                root = ctx->compromised_data_page; callback = compromised_data_tile_event_cb; break;
+            case TAB5_UI_CLI_ROUTE_BEACON_SPAM:
+                root = ctx->beacon_spam_page; callback = beacon_spam_tile_event_cb; break;
+            default: break;
+            }
+        }
+        if (root && lv_obj_is_valid(root) &&
+            !lv_obj_has_flag(root, LV_OBJ_FLAG_HIDDEN) &&
+            tab5_ui_cli_click_named(root, route->action, callback)) {
+            printf("[TAB5/CLI] PATH=%s RESULT=%s\n", route->path,
+                   route->scope == TAB5_UI_CLI_ROUTE_SETTINGS ?
+                   "local-gui-opened" : "local-gui-dispatched");
+            return true;
+        }
+        printf("[TAB5/CLI] ERROR PATH=%s REASON=unavailable-or-wrong-page\n",
+               route->path);
+        return false;
+    }
+    if (!strcmp(request->path, "settings.screen-timeout")) {
+        if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+            printf("[TAB5/CLI] PATH=settings.screen-timeout KIND=choice "
+                   "CHOICES=0:10s,1:30s,2:1min,3:5min,4:stays-on "
+                   "GUARD=timeout-popup-open\n");
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_GET) {
+            printf("[TAB5/CLI] PATH=settings.screen-timeout VALUE=%u SOURCE=local-gui\n",
+                   (unsigned)screen_timeout_setting);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_SET &&
+            current_tab == TAB_INTERNAL && screen_timeout_popup_overlay &&
+            lv_obj_is_valid(screen_timeout_popup_overlay)) {
+            char *end = NULL;
+            errno = 0;
+            long value = strtol(request->value, &end, 10);
+            if (errno || end == request->value || *end != '\0' || value < 0 || value > 4) {
+                printf("[TAB5/CLI] ERROR PATH=settings.screen-timeout "
+                       "REASON=invalid-value RANGE=0..4\n");
+                return false;
+            }
+            if (tab5_ui_cli_set_dropdown(screen_timeout_popup_overlay,
+                                         screen_timeout_dropdown_cb, (uint32_t)value)) {
+                printf("[TAB5/CLI] PATH=settings.screen-timeout "
+                       "RESULT=local-gui-updated VALUE=%u PERSISTENCE=not-verified\n",
+                       (unsigned)screen_timeout_setting);
+                return true;
+            }
+        }
+        printf("[TAB5/CLI] ERROR PATH=settings.screen-timeout "
+               "REASON=unavailable-or-wrong-page\n");
+        return false;
+    }
+    if (!strcmp(request->path, "settings.screen-lock")) {
+        if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+            printf("[TAB5/CLI] PATH=settings.screen-lock KIND=boolean RANGE=0..1 "
+                   "GUARD=lock-popup-open\n");
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_GET) {
+            printf("[TAB5/CLI] PATH=settings.screen-lock VALUE=%u SOURCE=local-gui\n",
+                   (unsigned)screen_lock_enabled);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_SET &&
+            current_tab == TAB_INTERNAL && screen_lock_popup_overlay &&
+            lv_obj_is_valid(screen_lock_popup_overlay) &&
+            (!strcmp(request->value, "0") || !strcmp(request->value, "1")) &&
+            tab5_ui_cli_set_switch(screen_lock_popup_overlay,
+                                   screen_lock_switch_cb, request->value[0] == '1')) {
+            printf("[TAB5/CLI] PATH=settings.screen-lock RESULT=local-gui-updated "
+                   "VALUE=%u PERSISTENCE=not-verified\n",
+                   (unsigned)screen_lock_enabled);
+            return true;
+        }
+        printf("[TAB5/CLI] ERROR PATH=settings.screen-lock "
+               "REASON=invalid-value-or-wrong-page\n");
+        return false;
+    }
+    if (!strcmp(request->path, "settings.screen-lock.auto")) {
+        if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+            printf("[TAB5/CLI] PATH=settings.screen-lock.auto KIND=boolean RANGE=0..1 "
+                   "GUARD=lock-popup-open\n");
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_GET) {
+            printf("[TAB5/CLI] PATH=settings.screen-lock.auto VALUE=%u SOURCE=local-gui\n",
+                   (unsigned)screen_auto_lock_enabled);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_SET &&
+            current_tab == TAB_INTERNAL && screen_lock_popup_overlay &&
+            lv_obj_is_valid(screen_lock_popup_overlay) &&
+            (!strcmp(request->value, "0") || !strcmp(request->value, "1")) &&
+            tab5_ui_cli_set_switch(screen_lock_popup_overlay,
+                                   auto_lock_switch_cb, request->value[0] == '1')) {
+            printf("[TAB5/CLI] PATH=settings.screen-lock.auto RESULT=local-gui-updated "
+                   "VALUE=%u PERSISTENCE=not-verified\n",
+                   (unsigned)screen_auto_lock_enabled);
+            return true;
+        }
+        printf("[TAB5/CLI] ERROR PATH=settings.screen-lock.auto "
+               "REASON=invalid-value-or-wrong-page\n");
+        return false;
+    }
+    if (!strcmp(request->path, "settings.rotation")) {
+        if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+            printf("[TAB5/CLI] PATH=settings.rotation KIND=choice "
+                   "CHOICES=0:portrait,1:landscape,2:portrait-flipped,3:landscape-flipped "
+                   "GUARD=rotation-popup-open EFFECT=next-restart\n");
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_GET) {
+            printf("[TAB5/CLI] PATH=settings.rotation VALUE=%u SOURCE=local-gui "
+                   "EFFECT=next-restart\n", (unsigned)screen_rotation_setting);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_SET &&
+            current_tab == TAB_INTERNAL && screen_rotation_popup_overlay &&
+            lv_obj_is_valid(screen_rotation_popup_overlay)) {
+            char *end = NULL;
+            errno = 0;
+            long value = strtol(request->value, &end, 10);
+            if (errno || end == request->value || *end != '\0' || value < 0 || value > 3) {
+                printf("[TAB5/CLI] ERROR PATH=settings.rotation "
+                       "REASON=invalid-value RANGE=0..3\n");
+                return false;
+            }
+            if (tab5_ui_cli_set_dropdown(screen_rotation_popup_overlay,
+                                         screen_rotation_dropdown_cb, (uint32_t)value)) {
+                printf("[TAB5/CLI] PATH=settings.rotation RESULT=local-gui-updated "
+                       "VALUE=%u EFFECT=next-restart PERSISTENCE=not-verified\n",
+                       (unsigned)screen_rotation_setting);
+                return true;
+            }
+        }
+        printf("[TAB5/CLI] ERROR PATH=settings.rotation "
+               "REASON=unavailable-or-wrong-page\n");
+        return false;
+    }
+    if (!strcmp(request->path, "settings.theme.boot-sound")) {
+        if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+            printf("[TAB5/CLI] PATH=settings.theme.boot-sound KIND=choice "
+                   "CHOICES=0:off,1:nokia,2:intel,3:star-wars "
+                   "GUARD=theme-popup-open EFFECT=next-boot\n");
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_GET) {
+            printf("[TAB5/CLI] PATH=settings.theme.boot-sound VALUE=%u "
+                   "SOURCE=local-gui EFFECT=next-boot\n", (unsigned)boot_sound_mode);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_SET &&
+            current_tab == TAB_INTERNAL && theme_popup_overlay &&
+            lv_obj_is_valid(theme_popup_overlay)) {
+            char *end = NULL;
+            errno = 0;
+            long value = strtol(request->value, &end, 10);
+            if (errno || end == request->value || *end != '\0' || value < 0 || value > 3) {
+                printf("[TAB5/CLI] ERROR PATH=settings.theme.boot-sound "
+                       "REASON=invalid-value RANGE=0..3\n");
+                return false;
+            }
+            if (tab5_ui_cli_set_dropdown(theme_popup_overlay,
+                                         theme_boot_sound_dropdown_cb, (uint32_t)value)) {
+                printf("[TAB5/CLI] PATH=settings.theme.boot-sound "
+                       "RESULT=local-gui-updated VALUE=%u EFFECT=next-boot "
+                       "PERSISTENCE=not-verified\n", (unsigned)boot_sound_mode);
+                return true;
+            }
+        }
+        printf("[TAB5/CLI] ERROR PATH=settings.theme.boot-sound "
+               "REASON=unavailable-or-wrong-page\n");
+        return false;
+    }
+    if (!strcmp(request->path, "settings.theme.dark") ||
+        !strcmp(request->path, "settings.theme.dashboard") ||
+        !strcmp(request->path, "settings.theme.alert-sound")) {
+        bool dark = !strcmp(request->path, "settings.theme.dark");
+        bool dashboard = !strcmp(request->path, "settings.theme.dashboard");
+        bool *state = dark ? &dark_mode_enabled :
+                      dashboard ? &dashboard_enabled : &alert_sound_enabled;
+        lv_event_cb_t callback = dark ? theme_dark_mode_switch_cb :
+                                 dashboard ? theme_dashboard_switch_cb :
+                                             theme_alert_sound_switch_cb;
+        const char *effect = dark ? "gui-rebuild" : "local-gui";
+        if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+            printf("[TAB5/CLI] PATH=%s KIND=boolean RANGE=0..1 "
+                   "GUARD=theme-popup-open EFFECT=%s\n", request->path, effect);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_GET) {
+            printf("[TAB5/CLI] PATH=%s VALUE=%u SOURCE=local-gui\n",
+                   request->path, (unsigned)*state);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_SET &&
+            current_tab == TAB_INTERNAL && theme_popup_overlay &&
+            lv_obj_is_valid(theme_popup_overlay) &&
+            (!strcmp(request->value, "0") || !strcmp(request->value, "1")) &&
+            tab5_ui_cli_set_switch(theme_popup_overlay,
+                                   callback, request->value[0] == '1')) {
+            printf("[TAB5/CLI] PATH=%s RESULT=local-gui-updated VALUE=%u "
+                   "EFFECT=%s PERSISTENCE=not-verified\n",
+                   request->path, (unsigned)*state, effect);
+            return true;
+        }
+        printf("[TAB5/CLI] ERROR PATH=%s REASON=invalid-value-or-wrong-page\n",
+               request->path);
+        return false;
+    }
+    if (!strcmp(request->path, "settings.brightness")) {
+        if (request->action == TAB5_UI_CLI_PATH_DESCRIBE) {
+            printf("[TAB5/CLI] PATH=settings.brightness KIND=integer RANGE=1..100 "
+                   "GUARD=internal-settings-brightness-popup EFFECT=local-gui\n");
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_GET) {
+            printf("[TAB5/CLI] PATH=settings.brightness VALUE=%u SOURCE=local-gui\n",
+                   (unsigned)screen_brightness_setting);
+            return true;
+        }
+        if (request->action == TAB5_UI_CLI_PATH_SET &&
+            current_tab == TAB_INTERNAL && screen_brightness_slider &&
+            lv_obj_is_valid(screen_brightness_slider) &&
+            screen_brightness_popup_overlay &&
+            !lv_obj_has_flag(screen_brightness_popup_overlay, LV_OBJ_FLAG_HIDDEN) &&
+            !lv_obj_has_state(screen_brightness_slider, LV_STATE_DISABLED)) {
+            char *end = NULL;
+            errno = 0;
+            long value = strtol(request->value, &end, 10);
+            if (!errno && end != request->value && *end == '\0' &&
+                value >= 1 && value <= 100) {
+                lv_slider_set_value(screen_brightness_slider, (int32_t)value, LV_ANIM_OFF);
+                lv_obj_send_event(screen_brightness_slider, LV_EVENT_VALUE_CHANGED, NULL);
+                lv_obj_send_event(screen_brightness_slider, LV_EVENT_RELEASED, NULL);
+                tab5_ui_cli_invalidate();
+                printf("[TAB5/CLI] PATH=settings.brightness RESULT=local-gui-updated "
+                       "VALUE=%u PERSISTENCE=not-verified\n",
+                       (unsigned)screen_brightness_setting);
+                return true;
+            }
+            printf("[TAB5/CLI] ERROR PATH=settings.brightness REASON=invalid-value RANGE=1..100\n");
+            return false;
+        }
+        printf("[TAB5/CLI] ERROR PATH=%s REASON=unavailable-or-wrong-page\n",
+               request->path);
+        return false;
+    }
+    printf("[TAB5/CLI] ERROR PATH=%s REASON=unknown-semantic-action\n",
+           request->path);
+    return false;
 }
 
 static void console_cli_ui_execute(const tab5_ui_cli_request_t *request)
@@ -54611,11 +54971,21 @@ static void defense_cli_timer_cb(lv_timer_t *timer)
         request.command.ui.action == TAB5_UI_CLI_HELP ||
         request.command.ui.action == TAB5_UI_CLI_TABS ||
         request.command.ui.action == TAB5_UI_CLI_USE;
-    if (!independent && request.bound_tab != current_tab)
+    if (!independent && request.bound_tab != current_tab) {
         printf("[TAB5/CLI] ERROR tab changed before dispatch; retry on %s\n",
                tab_transport_name(current_tab));
-    else if (request.kind == CONSOLE_CLI_DEFENSE)
+        if (request.request_id)
+            printf("[TAB5/CLI/1] ID=%lu STATE=rejected REASON=tab-changed\n",
+                   (unsigned long)request.request_id);
+    } else if (request.kind == CONSOLE_CLI_DEFENSE)
         defense_cli_execute(&request.command.defense);
+    else if (console_cli_is_semantic(request.command.ui.action)) {
+        bool success = console_cli_ui_semantic_execute(&request.command.ui);
+        printf("[TAB5/CLI/1] ID=%lu STATE=%s PATH=%s SCOPE=local-gui\n",
+               (unsigned long)request.request_id, success ? "completed" : "rejected",
+               request.command.ui.action == TAB5_UI_CLI_CATALOG ? "catalog" :
+               request.command.ui.path);
+    }
     else
         console_cli_ui_execute(&request.command.ui);
     memset(&request, 0, sizeof(request));
@@ -54639,36 +55009,8 @@ static int tab5_cli_command(int argc, char **argv)
         return 1;
     }
     if (request.command.ui.action == TAB5_UI_CLI_SECRET) {
-        if (!console_cli_capture_tab(&request.bound_tab)) {
-            printf("[TAB5/CLI] ERROR display busy; retry\n");
-            return 1;
-        }
-        request.bound_tab_captured = true;
-        printf("[TAB5/CLI] SECRET_INPUT Enter value then Return; Ctrl-C cancels. Device echo is off.\nsecret> ");
-        fflush(stdout);
-        size_t used = 0;
-        bool overflow = false, cancelled = false;
-        for (;;) {
-            int ch = fgetc(stdin);
-            if (ch == EOF || ch == 3) { cancelled = true; break; }
-            if (ch == '\r' || ch == '\n') break;
-            if (ch == '\b' || ch == 127) {
-                if (used) request.command.ui.value[--used] = 0;
-                continue;
-            }
-            if (ch < 32) continue;
-            if (used + 1U < sizeof(request.command.ui.value))
-                request.command.ui.value[used++] = (char)ch;
-            else overflow = true;
-        }
-        printf("\n");
-        if (cancelled || overflow) {
-            memset(request.command.ui.value, 0, sizeof(request.command.ui.value));
-            printf("[TAB5/CLI] ERROR secret input %s\n",
-                   cancelled ? "cancelled" : "too long");
-            return 1;
-        }
-        request.command.ui.value[used] = 0;
+        printf("[TAB5/CLI] ERROR raw mutation unavailable; use a named semantic action\n");
+        return 1;
     }
     bool queued = console_cli_enqueue(&request);
     memset(request.command.ui.value, 0, sizeof(request.command.ui.value));
@@ -54712,7 +55054,7 @@ static void defense_cli_start(void)
         const esp_console_cmd_t command = {
             .command = "tab5",
             .help = "Control the Tab5 GUI through USB Serial/JTAG",
-            .hint = "help|tabs|use|tiles|open|controls|describe|options|get|set|append|secret|newline|commit|click|run|long|back|status",
+            .hint = "help|tabs|use|tiles|open|catalog|controls|describe|options|get|set|run|back|status",
             .func = tab5_cli_command,
         };
         err = esp_console_cmd_register(&command);

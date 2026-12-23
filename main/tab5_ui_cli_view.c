@@ -202,6 +202,90 @@ static void update_layout(void)
     lv_obj_update_layout(lv_layer_sys());
 }
 
+static lv_obj_t *find_named(lv_obj_t *root, const char *action,
+                            lv_event_cb_t callback, unsigned depth)
+{
+    if (!root || depth >= CLI_TREE_DEPTH || !shown(root, false)) return NULL;
+    for (uint32_t i = 0; i < lv_obj_get_event_count(root); ++i) {
+        lv_event_dsc_t *event = lv_obj_get_event_dsc(root, i);
+        if (lv_event_dsc_get_cb(event) != callback) continue;
+        const char *key = lv_event_dsc_get_user_data(event);
+        if (key && !strcmp(key, action)) return root;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(root); ++i) {
+        lv_obj_t *match = find_named(lv_obj_get_child(root, i), action,
+                                     callback, depth + 1U);
+        if (match) return match;
+    }
+    return NULL;
+}
+
+bool tab5_ui_cli_click_named(lv_obj_t *root, const char *action,
+                            lv_event_cb_t callback)
+{
+    if (!root || !action || !callback) return false;
+    update_layout();
+    lv_obj_t *tile = find_named(root, action, callback, 0U);
+    if (!tile || !shown(tile, true)) return false;
+    /* Nested tile grids are not themselves scrollable; the page ancestor is. */
+    lv_obj_scroll_to_view_recursive(tile, LV_ANIM_OFF);
+    update_layout();
+    if (!reachable(tile)) return false;
+    lv_obj_send_event(tile, LV_EVENT_CLICKED, NULL);
+    tab5_ui_cli_invalidate();
+    return true;
+}
+
+static unsigned find_callback(lv_obj_t *root, lv_event_cb_t callback,
+                              lv_obj_t **match, unsigned depth)
+{
+    if (!root || depth >= CLI_TREE_DEPTH || !shown(root, false)) return 0U;
+    unsigned count = 0U;
+    for (uint32_t i = 0; i < lv_obj_get_event_count(root); ++i) {
+        lv_event_dsc_t *event = lv_obj_get_event_dsc(root, i);
+        if (lv_event_dsc_get_cb(event) == callback) {
+            *match = root;
+            ++count;
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(root); ++i)
+        count += find_callback(lv_obj_get_child(root, i), callback, match,
+                               depth + 1U);
+    return count;
+}
+
+bool tab5_ui_cli_set_dropdown(lv_obj_t *root, lv_event_cb_t callback,
+                              uint32_t index)
+{
+    if (!root || !callback) return false;
+    update_layout();
+    lv_obj_t *dropdown = NULL;
+    if (find_callback(root, callback, &dropdown, 0U) != 1U ||
+        !lv_obj_check_type(dropdown, &lv_dropdown_class) ||
+        !shown(dropdown, true) || !reachable(dropdown) ||
+        index >= lv_dropdown_get_option_count(dropdown)) return false;
+    lv_dropdown_set_selected(dropdown, index);
+    lv_obj_send_event(dropdown, LV_EVENT_VALUE_CHANGED, NULL);
+    tab5_ui_cli_invalidate();
+    return true;
+}
+
+bool tab5_ui_cli_set_switch(lv_obj_t *root, lv_event_cb_t callback,
+                            bool checked)
+{
+    if (!root || !callback) return false;
+    update_layout();
+    lv_obj_t *sw = NULL;
+    if (find_callback(root, callback, &sw, 0U) != 1U ||
+        !lv_obj_check_type(sw, &lv_switch_class) ||
+        !shown(sw, true) || !reachable(sw)) return false;
+    if (checked) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    else lv_obj_remove_state(sw, LV_STATE_CHECKED);
+    lv_obj_send_event(sw, LV_EVENT_VALUE_CHANGED, NULL);
+    tab5_ui_cli_invalidate();
+    return true;
+}
+
 void tab5_ui_cli_invalidate(void)
 {
     entry_count = 0U;
@@ -468,6 +552,16 @@ static void readback_if_live(lv_obj_t *object, control_kind_t expected,
     value_line(object, current, write, context);
 }
 
+static bool raw_mutation_authorized(const tab5_ui_cli_request_t *request,
+                                    lv_obj_t *object)
+{
+    (void)request;
+    (void)object;
+    /* No raw widget mutation has been reviewed as safe for every GUI state.
+     * Reviewed actions are introduced through stable semantic paths. */
+    return false;
+}
+
 void tab5_ui_cli_control(const tab5_ui_cli_request_t *request, int tab,
                          tab5_ui_cli_write_fn write, void *context)
 {
@@ -490,6 +584,15 @@ void tab5_ui_cli_control(const tab5_ui_cli_request_t *request, int tab,
     }
     if (request->action == TAB5_UI_CLI_OPTIONS) {
         options_line(object, kind, write, context);
+        return;
+    }
+    /* A generation-bound widget is not an authorization boundary. The old
+     * raw click/run path could reach active RF and destructive controls with
+     * no stable action or target. Keep inspection, but require reviewed
+     * semantic commands for mutations. */
+    if (!raw_mutation_authorized(request, object)) {
+        emit(write, context,
+             "[TAB5/CLI] ERROR raw mutation unavailable; use a named semantic action");
         return;
     }
     if (!shown(object, true)) {
